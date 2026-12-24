@@ -177,8 +177,35 @@ export interface MediaSequenceItem {
   transitionDurationSec?: number; // Duration of transition into this scene (seconds)
 }
 
+export type TitleCardStyle = 'minimal-fade' | 'cinema-gold' | 'reels-bold' | 'subscribe-cta';
+
+export interface TitleCardConfig {
+  enabled: boolean;
+  title: string;
+  subtitle?: string;
+  durationSec: number; // 1.5 to 10s
+  style: TitleCardStyle;
+  backgroundMode: 'over-video' | 'dark-backdrop';
+}
+
+export interface ClipRangeConfig {
+  enabled: boolean;
+  startSec: number;
+  endSec: number;
+}
+
+export type TextMode = 'off' | 'subtitles' | 'lyrics';
+
 export interface StyleConfig {
   showLyrics?: boolean; // Optional lyrics toggle (true = render lyrics, false = pure video/slideshow)
+  textMode?: TextMode; // Creator-friendly mode: pure video, reels subtitles, or music lyrics
+  introCard?: TitleCardConfig; // First-class Intro title card
+  outroCard?: TitleCardConfig; // First-class Outro / dedication / CTA card
+  videoFadeInSec?: number; // Master video fade-in from black (0 to 5s)
+  videoFadeOutSec?: number; // Master video fade-out to black (0 to 5s)
+  audioFadeInSec?: number; // Master audio volume fade-in (0 to 5s)
+  audioFadeOutSec?: number; // Master audio volume fade-out (0 to 5s)
+  clipRange?: ClipRangeConfig; // Optional highlight / Reel clip range
   motionCurve?: MotionCurve; // OpenReel-inspired animation easing curves
   videoPlaybackRate?: number; // Global video speed multiplier (0.25x to 2.0x)
   enableVideoSlowMotion?: boolean; // Global video slow-motion toggle
@@ -361,6 +388,7 @@ export interface ExportConfig {
   quality: ResolutionQuality;
   fps: 24 | 30 | 60;
   customBitrate?: number; // Custom target bitrate in bps (up to 50 Mbps)
+  clipRange?: ClipRangeConfig; // Optional Reel / highlight trim window
 }
 
 export interface ExportStatus {

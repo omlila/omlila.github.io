@@ -1,10 +1,18 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { LyricLine } from '../types';
+import type { ClipRangeConfig, LyricLine } from '../types';
+import { calculateFadeMultiplier, getEffectiveTimeWindow } from '../utils/studioTimeline';
+
+export interface AudioPlaybackOptions {
+  audioFadeInSec?: number;
+  audioFadeOutSec?: number;
+  clipRange?: ClipRangeConfig;
+}
 
 export function useLyricAudioSync(
   lyrics: LyricLine[],
   initialAudioUrl?: string,
-  onResumeAudio?: () => Promise<void> | void
+  onResumeAudio?: () => Promise<void> | void,
+  playbackOptions?: AudioPlaybackOptions
 ) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   
@@ -93,23 +101,55 @@ export function useLyricAudioSync(
     }
   }, [audioUrl]);
 
-  // Robust animation loop that advances time smoothly
+  const optionsRef = useRef<AudioPlaybackOptions>(playbackOptions || {});
+  optionsRef.current = playbackOptions || {};
+
+  // Robust animation loop that advances time smoothly and applies live audio fades + Reel clip bounds
   useEffect(() => {
     let animFrameId: number;
     let lastTime = performance.now();
+
+    const applyAudioFadeForTime = (t: number) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      const opts = optionsRef.current;
+      const win = getEffectiveTimeWindow(effectiveDuration, opts.clipRange);
+      const localT = Math.max(0, t - win.startSec);
+      const mult = calculateFadeMultiplier(
+        localT,
+        win.durationSec,
+        opts.audioFadeInSec ?? 0,
+        opts.audioFadeOutSec ?? 0
+      );
+      audio.volume = Math.max(0, Math.min(1, volume * mult));
+    };
 
     const updateTimeLoop = (now: number) => {
       const delta = (now - lastTime) / 1000;
       lastTime = now;
 
+      const opts = optionsRef.current;
+      const win = getEffectiveTimeWindow(effectiveDuration, opts.clipRange);
+
       if (audioRef.current && !audioRef.current.paused && !audioRef.current.ended && audioUrl) {
-        setCurrentTime(audioRef.current.currentTime);
+        const audioT = audioRef.current.currentTime;
+        if (win.isClipped && audioT >= win.endSec) {
+          audioRef.current.pause();
+          audioRef.current.currentTime = win.startSec;
+          setCurrentTime(win.startSec);
+          setIsPlaying(false);
+          return;
+        }
+        applyAudioFadeForTime(audioT);
+        setCurrentTime(audioT);
       } else if (isPlaying) {
         setCurrentTime((prev) => {
           const next = prev + delta;
-          if (next >= effectiveDuration) {
+          const endBound = win.isClipped ? win.endSec : effectiveDuration;
+          const startBound = win.isClipped ? win.startSec : 0;
+          if (next >= endBound) {
             setIsPlaying(false);
-            return 0;
+            return startBound;
           }
           return next;
         });
@@ -130,7 +170,7 @@ export function useLyricAudioSync(
         cancelAnimationFrame(animFrameId);
       }
     };
-  }, [isPlaying, audioUrl, effectiveDuration]);
+  }, [isPlaying, audioUrl, effectiveDuration, volume]);
 
   // Calculate active line and word
   useEffect(() => {
@@ -170,11 +210,19 @@ export function useLyricAudioSync(
     if (onResumeAudio) {
       try { await onResumeAudio(); } catch {}
     }
+    const win = getEffectiveTimeWindow(effectiveDuration, optionsRef.current.clipRange);
     setIsPlaying(true);
     if (audioRef.current && audioUrl) {
       try {
-        if (audioRef.current.currentTime >= (audioRef.current.duration || effectiveDuration)) {
+        const cur = audioRef.current.currentTime;
+        if (win.isClipped) {
+          if (cur < win.startSec || cur >= win.endSec - 0.05) {
+            audioRef.current.currentTime = win.startSec;
+            setCurrentTime(win.startSec);
+          }
+        } else if (cur >= (audioRef.current.duration || effectiveDuration) - 0.05) {
           audioRef.current.currentTime = 0;
+          setCurrentTime(0);
         }
         await audioRef.current.play();
       } catch (err) {

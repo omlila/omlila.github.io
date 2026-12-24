@@ -3,14 +3,23 @@ import { createPortal } from 'react-dom';
 import type { AspectRatio, LyricLine, MediaSequenceItem, StyleConfig } from '../types';
 import { ASPECT_RATIOS } from '../types';
 import { LyricCanvasRenderer } from './LyricCanvasRenderer';
-import { Smartphone, Monitor, Square, Sparkles, Maximize, Minimize, Play, Pause } from 'lucide-react';
+import {
+  Maximize,
+  Minimize,
+  Play,
+  Pause,
+  Smartphone,
+  ShieldCheck,
+  Sparkles,
+  SunMoon,
+} from 'lucide-react';
+import { calculateFadeMultiplier, getEffectiveTimeWindow } from '../utils/studioTimeline';
 
 interface CanvasViewportProps {
   lyrics: LyricLine[];
   currentTime: number;
   style: StyleConfig;
   aspectRatio: AspectRatio;
-  onAspectRatioChange: (ratio: AspectRatio) => void;
   bgMediaUrl?: string;
   mediaItems?: MediaSequenceItem[];
   onUpdateMediaItems?: (items: MediaSequenceItem[]) => void;
@@ -29,7 +38,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   currentTime,
   style,
   aspectRatio,
-  onAspectRatioChange,
   bgMediaUrl,
   mediaItems = [],
   onUpdateMediaItems,
@@ -41,72 +49,89 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   beatStrength = 0,
   bpm = 0,
 }) => {
-  const ratios: { id: AspectRatio; icon: any; platformBadge: string }[] = [
-    { id: '9:16', icon: Smartphone, platformBadge: 'TikTok / Shorts / Reels' },
-    { id: '16:9', icon: Monitor, platformBadge: 'YouTube / TV / Desktop' },
-    { id: '1:1', icon: Square, platformBadge: 'Instagram Post / Feed' },
-  ];
-
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSafeZones, setShowSafeZones] = useState(false);
+
+  const ratioConfig = ASPECT_RATIOS[aspectRatio] || ASPECT_RATIOS['16:9'];
+  const effectiveWin = getEffectiveTimeWindow(duration || 24, style.clipRange);
+  const localT = Math.max(0, currentTime - effectiveWin.startSec);
+  const fadeMult = calculateFadeMultiplier(
+    localT,
+    effectiveWin.durationSec,
+    style.videoFadeInSec ?? 0,
+    style.videoFadeOutSec ?? 0
+  );
+  const isPausedInDarkFade = !isPlaying && fadeMult < 0.25;
+
+  const frameBoxClass =
+    aspectRatio === '9:16'
+      ? 'h-[350px] sm:h-[385px] aspect-[9/16]'
+      : aspectRatio === '1:1'
+      ? 'h-[330px] sm:h-[380px] aspect-square'
+      : 'w-full max-w-[685px] aspect-video';
 
   const formatTime = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const m = Math.floor(safe / 60);
+    const s = Math.floor(safe % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
   return (
-    <div className="flex flex-col items-center gap-5 w-full h-full">
-      {/* Grid Based Platform & Aspect Ratio Selector */}
-      <div className="w-full grid grid-cols-3 gap-2 p-1.5 md-surface-container-high rounded-2xl shadow-[var(--md-sys-elevation-2)]" role="group" aria-label="Aspect Ratio Selector">
-        {ratios.map(({ id, icon: Icon, platformBadge }) => {
-          const config = ASPECT_RATIOS[id];
-          const isActive = aspectRatio === id;
-          return (
+    <div className="flex flex-col w-full">
+      {/* Subtle Top Stage Info Strip */}
+      <div className="flex items-center justify-between gap-2 mb-2.5 px-1">
+        <div className="flex items-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+          <span className="font-medium text-[var(--md-sys-color-on-surface)]">{ratioConfig.label}</span>
+          <span className="opacity-50">•</span>
+          <span>{ratioConfig.description}</span>
+          {style.showLyrics !== false && (
+            <>
+              <span className="hidden sm:inline opacity-50">•</span>
+              <span className="hidden sm:inline text-[11px]">Drag text on canvas to reposition</span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {aspectRatio === '9:16' && (
             <button
-              key={id}
               type="button"
-              onClick={() => onAspectRatioChange(id)}
-              aria-label={`${config.label} aspect ratio for ${platformBadge}`}
-              aria-pressed={isActive}
-              className={`p-3 rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors text-center cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none ${
-                isActive
-                  ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border border-[var(--md-sys-color-primary)] shadow-[var(--md-sys-elevation-2)] font-bold'
-                  : 'bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)] border border-transparent'
+              onClick={() => setShowSafeZones((prev) => !prev)}
+              aria-pressed={showSafeZones}
+              title="Preview YouTube Shorts / Reels / TikTok UI safe area (preview only, not exported)"
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                showSafeZones
+                  ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                  : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
               }`}
             >
-              <div className="flex items-center gap-1.5">
-                <Icon className={`w-4 h-4 ${isActive ? 'text-[var(--md-sys-color-on-primary-container)]' : 'text-[var(--md-sys-color-on-surface-variant)]'}`} aria-hidden="true" />
-                <span className="text-xs font-extrabold">{config.label}</span>
-              </div>
-              <span className={`text-[10px] font-mono truncate max-w-full ${isActive ? 'text-[var(--md-sys-color-on-primary-container)] opacity-80' : 'text-[var(--md-sys-color-on-surface-variant)]'}`}>
-                {platformBadge}
-              </span>
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Safe Zones</span>
             </button>
-          );
-        })}
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(true)}
+            title="Fullscreen preview"
+            aria-label="Enter fullscreen preview"
+            className="p-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] transition cursor-pointer"
+          >
+            <Maximize className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
-      {/* Main Interactive Canvas Preview Viewport */}
-      <div className="relative w-full flex-1 flex flex-col items-center justify-center p-2 min-h-[480px]">
-        {isFullscreen && (
-           <div className="w-full h-full border-2 border-dashed border-white/10 rounded-[2rem] flex flex-col items-center justify-center text-zinc-500 font-mono text-sm gap-3">
-              <Maximize className="w-8 h-8 opacity-50" />
-              <span>Preview is running in Full Screen</span>
-           </div>
-        )}
-        
-        {!isFullscreen && (
-          <>
-            <button
-              onClick={() => setIsFullscreen(true)}
-              className="absolute top-4 right-4 z-10 p-3 bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 rounded-xl text-white shadow-xl transition-all hover:scale-105"
-              title="Enter Fullscreen"
-              aria-label="Enter Fullscreen"
-            >
-              <Maximize className="w-5 h-5" />
-            </button>
-
+      {/* Main Interactive Stage */}
+      <div className="relative w-full rounded-xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] flex items-center justify-center p-2.5 sm:p-3 min-h-[280px] lg:min-h-[340px]">
+        {isFullscreen ? (
+          <div className="py-16 flex flex-col items-center justify-center text-[var(--md-sys-color-on-surface-variant)] text-xs gap-2">
+            <Maximize className="w-6 h-6 opacity-50" aria-hidden="true" />
+            <span>Preview running in fullscreen</span>
+          </div>
+        ) : (
+          <div className={`relative inline-flex items-center justify-center max-w-full ${frameBoxClass}`}>
             <LyricCanvasRenderer
               beatStrength={beatStrength}
               bpm={bpm}
@@ -120,100 +145,128 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               mediaItems={mediaItems}
               onUpdateMediaItems={onUpdateMediaItems}
               onStyleChange={onStyleChange}
-              className="object-contain shadow-2xl rounded-xl border border-white/5 bg-black w-auto h-auto max-w-full max-h-[60vh] lg:max-h-[650px]"
+              className="w-full h-full object-contain rounded-lg bg-black shadow-[var(--md-sys-elevation-3)]"
             />
-          </>
+
+            {/* Helpful cue when paused directly on a black Fade-In/Out frame */}
+            {isPausedInDarkFade && (
+              <div className="pointer-events-none absolute inset-x-3 top-1/2 -translate-y-1/2 flex justify-center">
+                <div className="px-3 py-1.5 rounded-full bg-black/80 border border-white/15 text-[11px] font-medium text-white/90 inline-flex items-center gap-1.5 shadow-lg">
+                  <SunMoon className="w-3.5 h-3.5 text-[var(--md-sys-color-secondary)]" aria-hidden="true" />
+                  <span>{localT < effectiveWin.durationSec / 2 ? 'Fade In at start — press Play' : 'Fade Out at end'}</span>
+                </div>
+              </div>
+            )}
+
+            {/* 9:16 Reels / Shorts / TikTok Safe-Zone Preview Guide (NEVER exported) */}
+            {aspectRatio === '9:16' && showSafeZones && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-lg overflow-hidden"
+              >
+                {/* Top Status / Search Safe Margin */}
+                <div className="absolute inset-x-0 top-0 h-[12%] bg-amber-500/12 border-b border-dashed border-amber-400/70 flex items-end justify-center pb-1">
+                  <span className="text-[9px] font-medium text-amber-200 bg-black/70 px-1.5 py-0.5 rounded">
+                    Top UI Zone
+                  </span>
+                </div>
+
+                {/* Right-Side Like / Comment / Share Buttons Zone */}
+                <div className="absolute right-0 top-[42%] bottom-[22%] w-[18%] bg-amber-500/12 border-l border-dashed border-amber-400/70 flex flex-col items-center justify-center gap-2">
+                  <span className="w-4 h-4 rounded-full border border-amber-300/60" />
+                  <span className="w-4 h-4 rounded-full border border-amber-300/60" />
+                  <span className="w-4 h-4 rounded-full border border-amber-300/60" />
+                </div>
+
+                {/* Bottom Caption / Audio / Channel Overlay Zone */}
+                <div className="absolute inset-x-0 bottom-0 h-[22%] bg-amber-500/14 border-t border-dashed border-amber-400/70 flex items-start justify-between px-2.5 pt-1.5">
+                  <span className="text-[9px] font-medium text-amber-200 bg-black/70 px-1.5 py-0.5 rounded inline-flex items-center gap-1">
+                    <Smartphone className="w-2.5 h-2.5" />
+                    Reels / Shorts Caption Area
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Fullscreen Portal Overlay */}
-        {isFullscreen && typeof document !== 'undefined' && createPortal(
-          <div className="fixed inset-0 z-[9999] bg-black/95 backdrop-blur-3xl flex flex-col items-center justify-center p-4 sm:p-8">
-            <div className="absolute top-6 left-6 text-emerald-400 font-bold tracking-widest uppercase text-sm">
-              <span className="flex items-center gap-2">
-                <Sparkles className="w-5 h-5 animate-pulse" /> 4K Studio Preview
-              </span>
-            </div>
-            
-            <button
-              onClick={() => setIsFullscreen(false)}
-              className="absolute top-6 right-6 z-10 p-4 bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 rounded-2xl text-white shadow-2xl transition-all hover:scale-105"
-              title="Exit Fullscreen"
-              aria-label="Exit Fullscreen"
-            >
-              <Minimize className="w-6 h-6" />
-            </button>
-
-            <div className="relative flex-1 w-full flex items-center justify-center max-h-[calc(100vh-180px)] mt-12 mb-28">
-              <LyricCanvasRenderer
-                beatStrength={beatStrength}
-                bpm={bpm}
-                lyrics={lyrics}
-                currentTime={currentTime}
-                duration={duration}
-                isPlaying={isPlaying}
-                style={style}
-                aspectRatio={aspectRatio}
-                bgMediaUrl={bgMediaUrl}
-                mediaItems={mediaItems}
-                onStyleChange={onStyleChange}
-                className="object-contain shadow-2xl rounded-2xl border border-white/10 bg-black max-w-full max-h-full"
-              />
-            </div>
-            
-            <div className="absolute bottom-8 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl bg-zinc-900/90 backdrop-blur-xl p-6 rounded-3xl border border-white/10 shadow-2xl flex flex-col gap-4">
-              {/* Timeline Slider */}
-              <div className="space-y-3">
-                <div className="flex justify-between text-sm font-mono text-zinc-400">
-                  <span className="font-bold text-white">Live Preview Playback</span>
-                  <div className="flex gap-2 tabular-nums">
-                    <span className="text-emerald-400">{formatTime(currentTime)}</span>
-                    <span>/</span>
-                    <span>{formatTime(duration)}</span>
-                  </div>
-                </div>
-                {seek && (
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration || 30}
-                    step={0.05}
-                    value={currentTime}
-                    onChange={(e) => seek(Number(e.target.value))}
-                    className="w-full accent-emerald-500 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
-                  />
-                )}
+        {isFullscreen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="fixed inset-0 z-[9999] bg-black/95 flex flex-col items-center justify-center p-4 sm:p-8">
+              <div className="absolute top-5 left-6 text-xs font-semibold text-[var(--md-sys-color-primary)] inline-flex items-center gap-2">
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>Studio Preview • {ratioConfig.label}</span>
               </div>
-              
-              {/* Play/Pause & Resolution */}
-              <div className="flex items-center justify-between">
-                {togglePlay && (
+
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                className="absolute top-5 right-6 z-10 p-2.5 bg-zinc-900 hover:bg-zinc-800 border border-white/15 rounded-xl text-white transition cursor-pointer"
+                title="Exit Fullscreen"
+                aria-label="Exit Fullscreen"
+              >
+                <Minimize className="w-5 h-5" aria-hidden="true" />
+              </button>
+
+              <div className="w-full h-full flex items-center justify-center p-2 pb-16">
+                <LyricCanvasRenderer
+                  beatStrength={beatStrength}
+                  bpm={bpm}
+                  lyrics={lyrics}
+                  currentTime={currentTime}
+                  duration={duration}
+                  isPlaying={isPlaying}
+                  style={style}
+                  aspectRatio={aspectRatio}
+                  bgMediaUrl={bgMediaUrl}
+                  mediaItems={mediaItems}
+                  onUpdateMediaItems={onUpdateMediaItems}
+                  onStyleChange={onStyleChange}
+                  className="object-contain rounded-xl bg-black max-w-[94vw] max-h-[82vh] shadow-2xl"
+                />
+              </div>
+
+              {togglePlay && seek && (
+                <div className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[92%] max-w-xl bg-zinc-900/95 border border-white/15 rounded-2xl px-4 py-2.5 flex items-center gap-3.5 shadow-2xl">
                   <button
                     type="button"
                     onClick={togglePlay}
-                    className="w-14 h-14 rounded-full bg-gradient-to-tr from-emerald-500 to-teal-500 text-white flex items-center justify-center shadow-xl transition-transform hover:scale-105"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    className="w-9 h-9 rounded-full bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] flex items-center justify-center shrink-0 cursor-pointer"
                   >
-                    {isPlaying ? <Pause className="w-7 h-7" /> : <Play className="w-7 h-7 ml-1" />}
+                    {isPlaying ? (
+                      <Pause className="w-4 h-4 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current ml-0.5" aria-hidden="true" />
+                    )}
                   </button>
-                )}
-                
-                <div className="flex items-center gap-3 text-sm font-mono text-purple-300 bg-purple-950/40 px-6 py-2.5 rounded-full border border-purple-500/30 tabular-nums">
-                  <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" />
-                  <span>{ASPECT_RATIOS[aspectRatio].width} × {ASPECT_RATIOS[aspectRatio].height} px</span>
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-      </div>
 
-      {/* Live Canvas Details Footer (Normal Mode) */}
-      {!isFullscreen && (
-        <div className="flex items-center gap-3 text-sm font-mono text-purple-300/80 bg-purple-950/30 px-6 py-2.5 rounded-full border border-purple-500/20 tabular-nums shadow-md mt-auto">
-          <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" aria-hidden="true" />
-          <span>Canvas Resolution: {ASPECT_RATIOS[aspectRatio].width} × {ASPECT_RATIOS[aspectRatio].height} px</span>
-        </div>
-      )}
+                  <span className="text-xs font-mono tabular-nums text-white shrink-0">
+                    {formatTime(currentTime)}
+                  </span>
+
+                  <input
+                    type="range"
+                    aria-label="Fullscreen timeline scrub"
+                    min={0}
+                    max={duration || 100}
+                    step={0.1}
+                    value={currentTime}
+                    onChange={(e) => seek(Number(e.target.value))}
+                    className="flex-1"
+                  />
+
+                  <span className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+                    {formatTime(duration)}
+                  </span>
+                </div>
+              )}
+            </div>,
+            document.body
+          )}
+      </div>
     </div>
   );
 };

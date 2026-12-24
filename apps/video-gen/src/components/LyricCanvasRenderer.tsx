@@ -511,7 +511,7 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
   };
 
   return (
-    <div className={`relative flex items-center justify-center overflow-hidden shadow-2xl rounded-2xl border border-white/10 ${className}`}>
+    <div className={`group/stage relative flex items-center justify-center overflow-hidden rounded-xl border border-white/10 ${className}`}>
       <canvas
         ref={canvasRef}
         width={targetDim.width}
@@ -523,26 +523,23 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         className={`w-full h-full object-contain max-h-[75vh] ${onStyleChange ? 'cursor-grab active:cursor-grabbing' : ''}`}
       />
       {onStyleChange && (
-        <div className="absolute top-3 left-3 flex flex-col gap-2">
-          <div className="bg-black/80 backdrop-blur-md p-1 rounded-lg border border-white/15 flex gap-1 shadow-lg pointer-events-auto">
-            <button 
-              onClick={() => setDragMode('text')} 
-              className={`px-2 py-1 text-[10px] font-bold rounded ${dragMode === 'text' ? 'bg-[var(--md-sys-color-primary)] text-black' : 'text-white hover:bg-white/20'}`}
+        <div className="absolute top-2.5 left-2.5 opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+          <div className="bg-black/75 backdrop-blur-sm p-0.5 rounded-lg border border-white/15 flex gap-0.5 shadow-lg pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setDragMode('text')}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${dragMode === 'text' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
               disabled={style.showLyrics === false}
             >
               Move Text
             </button>
-            <button 
-              onClick={() => setDragMode('background')} 
-              className={`px-2 py-1 text-[10px] font-bold rounded ${dragMode === 'background' ? 'bg-[var(--md-sys-color-primary)] text-black' : 'text-white hover:bg-white/20'}`}
+            <button
+              type="button"
+              onClick={() => setDragMode('background')}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${dragMode === 'background' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
             >
               Pan Image
             </button>
-          </div>
-          
-          <div className="bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-white/15 text-[10px] font-mono text-emerald-300 pointer-events-none flex items-center gap-1.5 shadow-lg max-w-fit">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span>{dragMode === 'text' ? 'Drag Canvas to Position Text' : 'Drag to Pan Background'}</span>
           </div>
         </div>
       )}

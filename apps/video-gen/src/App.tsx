@@ -1,5 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
-import type { AspectRatio, AppWorkspaceTheme, ExportConfig, ExportStatus, LyricLine, MediaSequenceItem, ResolutionQuality, StyleConfig } from './types';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import type {
+  AspectRatio,
+  AppWorkspaceTheme,
+  ExportConfig,
+  ExportStatus,
+  LyricLine,
+  MediaSequenceItem,
+  ResolutionQuality,
+  SceneTransitionType,
+  StyleConfig,
+} from './types';
 import { QUALITY_CONFIGS } from './types';
 import { WORKSPACE_THEMES } from './data/appThemes';
 import { parseLyricCues, formatLyricCuesToLrc, unescapeRtf, autoSpreadLyricTimings } from './utils/lrcParser';
@@ -7,43 +17,61 @@ import { createSynthesizedAudioUrl, SAMPLE_PRESETS } from './data/samplePresets'
 import { THEME_PRESETS } from './data/themePresets';
 import { useLyricAudioSync } from './hooks/useLyricAudioSync';
 import { useBeatSync } from './hooks/useBeatSync';
+import { useStudioHistory } from './hooks/useStudioHistory';
 import { CanvasViewport } from './components/CanvasViewport';
-import { LyricStylingControls } from './components/LyricStylingControls';
-import { MediaSequencer } from './components/MediaSequencer';
-import { LyricTimelineEditor } from './components/LyricTimelineEditor';
+import { AudioWaveformBar } from './components/AudioWaveformBar';
+import { HorizontalStoryboard, type StoryboardSelection } from './components/HorizontalStoryboard';
+import { ContextualInspector } from './components/ContextualInspector';
+import { StreamlinedLookPanel } from './components/StreamlinedLookPanel';
+import { StreamlinedTextPanel } from './components/StreamlinedTextPanel';
+import { AudioFadesPanel } from './components/AudioFadesPanel';
 import { ExportModal } from './components/ExportModal';
 import { AutoVideoWizardModal } from './components/AutoVideoWizardModal';
 import { NepaliLyricistModal } from './components/NepaliLyricistModal';
 import { NepaliLyricistPlaygroundPage } from './components/NepaliLyricistPlaygroundPage';
 import { exportLyricalVideoMP4 } from './utils/mp4Exporter';
 import {
+  autoFitMediaToDuration,
+  getEffectiveTimeWindow,
+  splitMediaItemAtTime,
+} from './utils/studioTimeline';
+import {
   Video,
-  FileText,
-  Sliders,
-  Play,
-  Pause,
-  RotateCcw,
   Download,
   Upload,
-  Volume2,
-  Sparkles,
   Wand2,
-  Layers,
   Palette,
   Save,
-  CheckCircle2,
+  Check,
+  Smartphone,
+  Monitor,
+  Square,
+  MoreHorizontal,
+  Undo2,
+  Redo2,
+  Sliders,
+  Type,
+  Music,
+  Keyboard,
 } from 'lucide-react';
-
 import { getMediaFile, getAudioFile, saveAudioFile, saveMediaFile } from './utils/mediaStore';
 import { registerStudioBridge } from './automation/omlilaStudioBridge';
 
+interface UndoSnapshot {
+  lyrics: LyricLine[];
+  mediaItems: MediaSequenceItem[];
+  styleConfig: StyleConfig;
+  aspectRatio: AspectRatio;
+}
+
 export default function App() {
   const isLyricistEnabled = import.meta.env.VITE_ENABLE_AI_LYRICIST === 'true';
-  const baseUrl = (import.meta.env.BASE_URL || './').endsWith('/') ? (import.meta.env.BASE_URL || './') : `${import.meta.env.BASE_URL}/`;
+  const baseUrl = (import.meta.env.BASE_URL || './').endsWith('/')
+    ? import.meta.env.BASE_URL || './'
+    : `${import.meta.env.BASE_URL}/`;
 
   const initialPreset = SAMPLE_PRESETS[0];
   const initialTheme = THEME_PRESETS[0];
-
   const isHydratedRef = useRef(false);
 
   const [workspaceTheme, setWorkspaceTheme] = useState<AppWorkspaceTheme>(() => {
@@ -61,7 +89,7 @@ export default function App() {
           return formatLyricCuesToLrc(parsed);
         }
       }
-    } catch (e) {}
+    } catch {}
     return initialPreset.lrcContent;
   });
 
@@ -72,12 +100,16 @@ export default function App() {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (e) {}
+    } catch {}
     return parseLyricCues(initialPreset.lrcContent);
   });
 
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
-  const [activeTab, setActiveTab] = useState<'styles' | 'media' | 'lyrics'>('styles');
+  const [activeTab, setActiveTab] = useState<'look' | 'text' | 'audio'>('look');
+  const [selection, setSelection] = useState<StoryboardSelection>({ kind: 'none' });
+  const [isProjectMenuOpen, setIsProjectMenuOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
   const [customAudioName, setCustomAudioName] = useState<string>(() => {
     return localStorage.getItem('omlila_saved_audio_name') || 'Cinematic Journey (Demo)';
   });
@@ -85,38 +117,42 @@ export default function App() {
   const defaultMediaItems: MediaSequenceItem[] = [
     {
       id: 'default_bg_1',
-      name: 'Golden Sunset Peaks',
+      name: 'Golden Horizon',
       type: 'image',
-      url: 'https://images.unsplash.com/photo-1447958272669-9c5ce24c8bf2?w=1920&auto=format&fit=crop&q=80',
+      url: `${baseUrl}mother_golden.jpg`,
       durationSec: 8.0,
     },
     {
       id: 'default_bg_2',
       name: 'Mystic Starfield',
       type: 'image',
-      url: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1920&auto=format&fit=crop&q=80',
+      url: `${baseUrl}mother_night.jpg`,
       durationSec: 8.0,
     },
     {
       id: 'default_bg_3',
-      name: 'Neon Horizon',
+      name: 'Blossom Light',
       type: 'image',
-      url: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1920&auto=format&fit=crop&q=80',
+      url: `${baseUrl}mother_flowers.jpg`,
       durationSec: 8.0,
     },
   ];
 
-  const [bgMediaUrl, setBgMediaUrl] = useState<string | undefined>(initialPreset.coverImage);
+  const [bgMediaUrl, setBgMediaUrl] = useState<string | undefined>(`${baseUrl}mother_golden.jpg`);
   const [mediaItems, setMediaItems] = useState<MediaSequenceItem[]>(() => {
     try {
       const saved = localStorage.getItem('omlila_saved_mediaItems');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          return parsed.map((it: MediaSequenceItem) =>
+            it.url?.includes('photo-1447958272669-9c5ce24c8bf2')
+              ? { ...it, url: `${baseUrl}mother_golden.jpg` }
+              : it
+          );
         }
       }
-    } catch (e) {}
+    } catch {}
     return defaultMediaItems;
   });
 
@@ -126,47 +162,121 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.backgroundImageUrl && parsed.backgroundImageUrl.startsWith('blob:')) {
-          parsed.backgroundImageUrl = 'https://images.unsplash.com/photo-1447958272669-9c5ce24c8bf2?w=1920&auto=format&fit=crop&q=80';
+          parsed.backgroundImageUrl = defaultMediaItems[0].url;
         }
         return parsed;
       }
-    } catch (e) {}
+    } catch {}
     return {
       ...initialTheme.style,
+      showLyrics: true,
+      textMode: 'lyrics',
       fontFamily: initialTheme.style.fontFamily || 'Noto Sans Devanagari',
-      fontSize: initialTheme.style.fontSize || 56,
+      fontSize: initialTheme.style.fontSize || 44,
       fontWeight: 'bold',
       fontStyle: 'normal',
-      textColor: '#fff7ed',
+      textColor: '#ffffff',
       activeTextColor: '#fbbf24',
-      glowColor: '#f59e0b',
-      glowIntensity: 35,
-      strokeColor: '#1c1917',
-      strokeWidth: 6,
+      glowColor: 'transparent',
+      glowIntensity: 0,
+      strokeColor: 'rgba(0, 0, 0, 0.9)',
+      strokeWidth: 3.5,
       textAlign: 'center',
-      animationType: 'karaoke',
+      animationType: 'clean-subtitle',
       motionCurve: 'cinematic-cubic',
       backgroundType: 'image',
-      backgroundColor: '#051c14',
-      backgroundGradient: 'linear-gradient(135deg, #051c14, #064e3b, #064e3b)',
-      backgroundImageUrl: 'https://images.unsplash.com/photo-1447958272669-9c5ce24c8bf2?w=1920&auto=format&fit=crop&q=80',
+      backgroundColor: '#0c0e12',
+      backgroundGradient: 'linear-gradient(135deg, #0c0e12, #151921)',
+      backgroundImageUrl: defaultMediaItems[0].url,
       backgroundBlur: 0,
-      backgroundDarken: 0.3,
-      linesToShow: 3,
-      highlightActiveWord: true,
-      enableParticles: true,
+      backgroundDarken: 0.25,
+      linesToShow: 2,
+      highlightActiveWord: false,
+      enableParticles: false,
       enableScanlines: false,
       enableHalftone: false,
       enableLetterbox: false,
-      enableVignette: true,
-      enableAudioSpectrum: true,
+      enableVignette: false,
+      enableAudioSpectrum: false,
       enableKenBurns: true,
+      enableScrimOverlay: true,
+      videoFadeInSec: 0,
+      videoFadeOutSec: 0,
+      audioFadeInSec: 0,
+      audioFadeOutSec: 0,
     };
   });
 
   const [lastSavedTimestamp, setLastSavedTimestamp] = useState<string | null>(null);
+  const history = useStudioHistory<UndoSnapshot>(30);
 
-  // Auto-save to localStorage on every change (only after initial rehydration)
+  const showNotice = useCallback((message: string) => {
+    setToastMsg(message);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(null), 2600);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+
+  const recordHistory = useCallback(() => {
+    history.pushSnapshot({
+      lyrics,
+      mediaItems,
+      styleConfig,
+      aspectRatio,
+    });
+  }, [history, lyrics, mediaItems, styleConfig, aspectRatio]);
+
+  const handleUndo = useCallback(() => {
+    const prev = history.undo({ lyrics, mediaItems, styleConfig, aspectRatio });
+    if (!prev) return;
+    setLyrics(prev.lyrics);
+    setLrcInputText(formatLyricCuesToLrc(prev.lyrics));
+    setMediaItems(prev.mediaItems);
+    setStyleConfig(prev.styleConfig);
+    setAspectRatio(prev.aspectRatio);
+    showNotice('Undid last change');
+  }, [history, lyrics, mediaItems, styleConfig, aspectRatio, showNotice]);
+
+  const handleRedo = useCallback(() => {
+    const next = history.redo({ lyrics, mediaItems, styleConfig, aspectRatio });
+    if (!next) return;
+    setLyrics(next.lyrics);
+    setLrcInputText(formatLyricCuesToLrc(next.lyrics));
+    setMediaItems(next.mediaItems);
+    setStyleConfig(next.styleConfig);
+    setAspectRatio(next.aspectRatio);
+    showNotice('Redid change');
+  }, [history, lyrics, mediaItems, styleConfig, aspectRatio, showNotice]);
+
+  // Apply workspace theme CSS attribute cleanly
+  useEffect(() => {
+    document.documentElement.setAttribute('data-workspace-theme', workspaceTheme);
+  }, [workspaceTheme]);
+
+  // Close project menu on outside click / Escape
+  useEffect(() => {
+    if (!isProjectMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsProjectMenuOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest('[data-project-menu="true"]')) {
+        setIsProjectMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onClick);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onClick);
+    };
+  }, [isProjectMenuOpen]);
+
+  // Auto-save to localStorage
   useEffect(() => {
     if (!isHydratedRef.current) return;
     try {
@@ -176,54 +286,15 @@ export default function App() {
       localStorage.setItem('omlila_saved_workspaceTheme', workspaceTheme);
       localStorage.setItem('omlila_saved_mediaItems', JSON.stringify(mediaItems));
       localStorage.setItem('omlila_saved_audio_name', customAudioName);
-      setLastSavedTimestamp(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-    } catch (e) {}
+      setLastSavedTimestamp(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
+    } catch {}
   }, [lyrics, lrcInputText, styleConfig, workspaceTheme, mediaItems, customAudioName]);
-
-  const handleExportProjectBackup = () => {
-    const projectData = {
-      appName: 'Omlila Video Generator',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      lyrics,
-      styleConfig,
-      workspaceTheme,
-      aspectRatio,
-      mediaItems,
-      audioName: customAudioName,
-    };
-    const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `omlila_lyrical_project_backup.json`;
-    a.click();
-  };
-
-  const handleImportProjectBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = JSON.parse(evt.target?.result as string);
-        if (data.lyrics) setLyrics(data.lyrics);
-        if (data.styleConfig) setStyleConfig(data.styleConfig);
-        if (data.workspaceTheme) setWorkspaceTheme(data.workspaceTheme);
-        if (data.aspectRatio) setAspectRatio(data.aspectRatio);
-        if (data.mediaItems) setMediaItems(data.mediaItems);
-        if (data.audioName) setCustomAudioName(data.audioName);
-        alert('✅ Project backup successfully loaded into studio!');
-      } catch (err) {
-        alert('Invalid project backup JSON file.');
-      }
-    };
-    reader.readAsText(file);
-  };
 
   const [exportConfig, setExportConfig] = useState<ExportConfig>({
     aspectRatio: '16:9',
-    quality: '2160p',
+    quality: '1080p',
     fps: 30,
   });
 
@@ -238,8 +309,8 @@ export default function App() {
     currentFrame: 0,
     totalFrames: 0,
     fps: 30,
-    quality: '2160p',
-    resolutionText: '3840x2160',
+    quality: '1080p',
+    resolutionText: '1920x1080',
     stage: 'idle',
   });
 
@@ -261,15 +332,21 @@ export default function App() {
     audioUrl,
     audioRef,
   } = useLyricAudioSync(
-    lyrics, 
-    initialPreset.audioUrl 
-      ? (initialPreset.audioUrl.startsWith('http') ? initialPreset.audioUrl : `${baseUrl}${initialPreset.audioUrl.replace(/^\.\//, '')}`) 
-      : `${baseUrl}demo_melody.wav`, 
-    beatSync.resumeAudioContext
+    lyrics,
+    initialPreset.audioUrl
+      ? initialPreset.audioUrl.startsWith('http')
+        ? initialPreset.audioUrl
+        : `${baseUrl}${initialPreset.audioUrl.replace(/^\.\//, '')}`
+      : `${baseUrl}demo_melody.wav`,
+    beatSync.resumeAudioContext,
+    {
+      audioFadeInSec: styleConfig.audioFadeInSec,
+      audioFadeOutSec: styleConfig.audioFadeOutSec,
+      clipRange: styleConfig.clipRange,
+    }
   );
 
-  // Connect beat sync to audio element when enabled
-  React.useEffect(() => {
+  useEffect(() => {
     if (audioRef.current) {
       (window as any).omlilaAudioElement = audioRef.current;
     }
@@ -280,73 +357,271 @@ export default function App() {
     }
   }, [styleConfig.enableBeatSync, audioRef.current]);
 
-  const handleTogglePlay = async () => {
+  const handleTogglePlay = useCallback(async () => {
     await beatSync.resumeAudioContext();
     togglePlay();
-  };
+  }, [beatSync, togglePlay]);
 
-  // Restore blob URLs from IndexedDB on mount
+  // Restore blobs from IndexedDB on mount
   useEffect(() => {
     let isMounted = true;
-
     const restoreBlobs = async () => {
       try {
         const saved = localStorage.getItem('omlila_saved_mediaItems');
         const itemsToRestore: MediaSequenceItem[] = saved ? JSON.parse(saved) : mediaItems;
-        
         if (Array.isArray(itemsToRestore) && itemsToRestore.length > 0) {
-          const restored = await Promise.all(itemsToRestore.map(async (item, idx) => {
-            try {
-              const file = await getMediaFile(item.sourceVideoId || item.id);
-              if (file && file.size > 0) {
-                return { ...item, url: URL.createObjectURL(file) };
-              }
-            } catch (e) {}
-
-            if (item.url && !item.url.startsWith('blob:')) {
-              return item;
-            }
-
-            const fallbackUrl = defaultMediaItems[idx % defaultMediaItems.length]?.url || `${baseUrl}mother_golden.jpg`;
-            return { ...item, url: fallbackUrl };
-          }));
-
-          if (isMounted) {
-            setMediaItems(restored);
-          }
+          const restored = await Promise.all(
+            itemsToRestore.map(async (item, idx) => {
+              try {
+                const file = await getMediaFile(item.sourceVideoId || item.id);
+                if (file && file.size > 0) {
+                  return { ...item, url: URL.createObjectURL(file) };
+                }
+              } catch {}
+              if (item.url && !item.url.startsWith('blob:')) return item;
+              return { ...item, url: defaultMediaItems[idx % defaultMediaItems.length].url };
+            })
+          );
+          if (isMounted) setMediaItems(restored);
         }
-      } catch (e) {
-        console.warn('Could not restore media items from IndexedDB:', e);
-      }
+      } catch {}
 
       try {
         const savedAudio = await getAudioFile();
         if (savedAudio && savedAudio.size > 0 && isMounted) {
-          const audioBlobUrl = URL.createObjectURL(savedAudio);
-          setAudioUrl(audioBlobUrl);
+          setAudioUrl(URL.createObjectURL(savedAudio));
           const savedName = localStorage.getItem('omlila_saved_audio_name');
           if (savedName) setCustomAudioName(savedName);
         }
-      } catch (e) {
-        console.warn('Could not restore audio file from IndexedDB:', e);
-      } finally {
+      } catch {} finally {
         isHydratedRef.current = true;
       }
     };
-    
     restoreBlobs();
-
     return () => {
       isMounted = false;
     };
-  }, []); // Run once on mount
+  }, []);
 
   useEffect(() => {
-    setExportConfig((prev) => ({ ...prev, aspectRatio }));
-  }, [aspectRatio]);
+    setExportConfig((prev) => ({ ...prev, aspectRatio, clipRange: styleConfig.clipRange }));
+  }, [aspectRatio, styleConfig.clipRange]);
+
+  const handleExportProjectBackup = () => {
+    const projectData = {
+      appName: 'Omlila Video Studio',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      lyrics,
+      styleConfig,
+      workspaceTheme,
+      aspectRatio,
+      mediaItems,
+      audioName: customAudioName,
+    };
+    const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `omlila_project_backup.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIsProjectMenuOpen(false);
+    showNotice('Saved project backup (.json)');
+  };
+
+  const handleImportProjectBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const data = JSON.parse(evt.target?.result as string);
+        recordHistory();
+        if (data.lyrics) {
+          setLyrics(data.lyrics);
+          setLrcInputText(formatLyricCuesToLrc(data.lyrics));
+        }
+        if (data.styleConfig) setStyleConfig(data.styleConfig);
+        if (data.workspaceTheme) setWorkspaceTheme(data.workspaceTheme);
+        if (data.aspectRatio) setAspectRatio(data.aspectRatio);
+        if (data.mediaItems) setMediaItems(data.mediaItems);
+        if (data.audioName) setCustomAudioName(data.audioName);
+        setIsProjectMenuOpen(false);
+        showNotice('Loaded project backup');
+      } catch {
+        showNotice('Invalid project backup JSON file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleLrcTextChange = (newText: string) => {
+    setLrcInputText(newText);
+    const parsed = parseLyricCues(newText);
+    setLyrics(parsed);
+  };
+
+  const handleLrcFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const content = evt.target?.result as string;
+      if (!content) return;
+      recordHistory();
+      const cleanText = unescapeRtf(content);
+      let parsed = parseLyricCues(cleanText);
+      const hasTimestamps = /\[\d{2}:\d{2}/.test(cleanText) || /-->/.test(cleanText);
+      if (!hasTimestamps && parsed.length > 0) {
+        parsed = autoSpreadLyricTimings(parsed, duration > 0 ? duration : 30, 1);
+      }
+      setLrcInputText(formatLyricCuesToLrc(parsed));
+      setLyrics(parsed);
+      showNotice(`Imported ${parsed.length} caption lines`);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    setAudioUrl(url);
+    setCustomAudioName(file.name);
+    localStorage.setItem('omlila_saved_audio_name', file.name);
+    await saveAudioFile(file);
+    showNotice(`Loaded audio: ${file.name}`);
+  };
+
+  const handleUploadStoryboardFiles = async (filesInput: FileList | File[]) => {
+    const files = Array.from(filesInput);
+    if (files.length === 0) return;
+    recordHistory();
+    const newItems: MediaSequenceItem[] = [];
+    for (let idx = 0; idx < files.length; idx++) {
+      const file = files[idx];
+      const isVideo = file.type.startsWith('video/');
+      const url = URL.createObjectURL(file);
+      const id = `clip_${Date.now()}_${idx}`;
+      await saveMediaFile(id, file);
+      newItems.push({
+        id,
+        name: file.name,
+        type: isVideo ? 'video' : 'image',
+        url,
+        durationSec: 5.0,
+        playbackDirection: 'forward',
+        videoTimeStretchMode: 'auto-fit-duration',
+      });
+    }
+    const combined = [...mediaItems, ...newItems];
+    const effectiveWin = getEffectiveTimeWindow(duration, styleConfig.clipRange);
+    const fitted =
+      effectiveWin.durationSec > 0
+        ? autoFitMediaToDuration(combined, effectiveWin.durationSec)
+        : combined;
+    setMediaItems(fitted);
+    setSelection({ kind: 'clip', clipId: newItems[0].id });
+    showNotice(`Added ${newItems.length} ${newItems.length === 1 ? 'clip' : 'clips'} to storyboard`);
+  };
+
+  const handleBgMediaUpload = async (file: File) => {
+    await handleUploadStoryboardFiles([file]);
+  };
+
+  const handleAutoFitStoryboard = () => {
+    if (mediaItems.length === 0) return;
+    recordHistory();
+    const effectiveWin = getEffectiveTimeWindow(duration, styleConfig.clipRange);
+    setMediaItems(autoFitMediaToDuration(mediaItems, effectiveWin.durationSec));
+    showNotice(`Auto-fitted clips to ${effectiveWin.durationSec.toFixed(1)}s`);
+  };
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    const splitRes = splitMediaItemAtTime(mediaItems, currentTime);
+    if (!splitRes) {
+      showNotice('Move the playhead inside a clip to split it');
+      return;
+    }
+    recordHistory();
+    setMediaItems(splitRes.items);
+    const secondClip = splitRes.items[splitRes.splitIndex];
+    if (secondClip) {
+      setSelection({ kind: 'clip', clipId: secondClip.id });
+    }
+    showNotice('Split clip at playhead');
+  }, [mediaItems, currentTime, recordHistory, showNotice]);
+
+  const handleUpdateTransition = (
+    clipIndex: number,
+    type: SceneTransitionType,
+    applyAll: boolean
+  ) => {
+    recordHistory();
+    if (applyAll) {
+      setStyleConfig((prev) => ({ ...prev, sequenceTransitionType: type }));
+      setMediaItems((prev) => prev.map((item) => ({ ...item, transitionType: type })));
+      showNotice(`Applied ${type} to all cuts`);
+    } else {
+      setMediaItems((prev) =>
+        prev.map((item, idx) => (idx === clipIndex ? { ...item, transitionType: type } : item))
+      );
+    }
+  };
+
+  const handleQuickClipRange = (seconds: number | null) => {
+    recordHistory();
+    const safeDur = Math.max(2, duration || 24);
+    if (seconds === null) {
+      setStyleConfig((prev) => ({
+        ...prev,
+        clipRange: { enabled: false, startSec: 0, endSec: safeDur },
+      }));
+      showNotice('Using full track length');
+      return;
+    }
+    const start = Math.min(currentTime, Math.max(0, safeDur - seconds));
+    const end = Math.min(safeDur, start + seconds);
+    setStyleConfig((prev) => ({
+      ...prev,
+      clipRange: { enabled: true, startSec: Number(start.toFixed(1)), endSec: Number(end.toFixed(1)) },
+    }));
+    seek(start);
+    showNotice(`Clipped ${seconds}s highlight window`);
+  };
+
+  const handleSelectPreset = (presetId: string) => {
+    const preset = SAMPLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    recordHistory();
+    pause();
+    setLrcInputText(preset.lrcContent);
+    setLyrics(parseLyricCues(preset.lrcContent));
+    if (preset.audioUrl) {
+      const resolvedUrl = preset.audioUrl.startsWith('http')
+        ? preset.audioUrl
+        : `${baseUrl}${preset.audioUrl.replace(/^\.\//, '')}`;
+      setAudioUrl(resolvedUrl);
+      setCustomAudioName(`${preset.title} (Demo)`);
+    } else {
+      const synthUrl = createSynthesizedAudioUrl(preset.id === 'cartoon-pop' ? 'lofi' : 'synthwave');
+      setAudioUrl(synthUrl);
+      setCustomAudioName(`${preset.title} (Synth Demo)`);
+    }
+    const theme = THEME_PRESETS.find((t) => t.id === preset.theme);
+    if (theme) {
+      setStyleConfig((prev) => ({ ...prev, ...theme.style, showLyrics: true }));
+    }
+    if (preset.coverImage) setBgMediaUrl(preset.coverImage);
+    seek(0);
+    setIsProjectMenuOpen(false);
+    showNotice(`Loaded demo: ${preset.title}`);
+  };
 
   const handleApplyAutoVideo = (config: {
     audioUrl: string;
+    audioName?: string;
     lyrics: LyricLine[];
     lrcRawText: string;
     mediaItems: MediaSequenceItem[];
@@ -355,138 +630,49 @@ export default function App() {
     quality: ResolutionQuality;
     autoTriggerExport?: boolean;
   }) => {
-    setAudioUrl(config.audioUrl);
-    setLyrics(config.lyrics);
-    setLrcInputText(config.lrcRawText);
-    setMediaItems(config.mediaItems);
+    recordHistory();
+    if (config.audioUrl) {
+      setAudioUrl(config.audioUrl);
+      if (config.audioName) setCustomAudioName(config.audioName);
+    }
+    if (config.lyrics.length > 0) {
+      setLyrics(config.lyrics);
+      setLrcInputText(formatLyricCuesToLrc(config.lyrics));
+    }
+    if (config.mediaItems.length > 0) {
+      setMediaItems(config.mediaItems);
+    }
     setStyleConfig(config.styleConfig);
     setAspectRatio(config.aspectRatio);
-    setExportConfig((prev) => ({ ...prev, aspectRatio: config.aspectRatio, quality: config.quality }));
-
-    if (config.mediaItems.length > 0) {
-      setBgMediaUrl(config.mediaItems[0].url);
-    }
-
-    if (config.autoTriggerExport) {
-      setTimeout(() => {
-        handleStartExport();
-      }, 300);
-    }
-  };
-
-  const handleLrcTextChange = (text: string) => {
-    const isRtf = text.includes('{\\rtf') || text.includes('\\rtf');
-    const cleanText = isRtf ? unescapeRtf(text) : text;
-    setLrcInputText(cleanText);
-    const parsed = parseLyricCues(cleanText);
-    setLyrics(parsed);
-  };
-
-  const handleSelectPreset = (presetId: string) => {
-    const preset = SAMPLE_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-
-    setLrcInputText(preset.lrcContent);
-    setLyrics(parseLyricCues(preset.lrcContent));
-    setBgMediaUrl(preset.coverImage);
-
-    if (preset.coverImage) {
-      setMediaItems([
-        {
-          id: `preset_cover_${Date.now()}`,
-          name: `${preset.title} Cover`,
-          type: 'image',
-          url: preset.coverImage,
-          durationSec: 15.0,
-        },
-      ]);
-    }
-
-    const matchingTheme = THEME_PRESETS.find((t) => t.id === preset.theme);
-    if (matchingTheme) {
-      setStyleConfig((prev) => ({ ...prev, ...matchingTheme.style }));
-    }
-
-    const type = presetId.includes('lofi') ? 'lofi' : 'synthwave';
-    const audioUrl = preset.audioUrl 
-      ? (preset.audioUrl.startsWith('http') ? preset.audioUrl : `${baseUrl}${preset.audioUrl.replace(/^\.\//, '')}`)
-      : createSynthesizedAudioUrl(type);
-    setAudioUrl(audioUrl);
-    setCustomAudioName(preset.title);
-    localStorage.setItem('omlila_saved_audio_name', preset.title);
-  };
-
-  const handleLrcFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const rawContent = event.target?.result as string;
-        if (rawContent) {
-          const isRtf = file.name.toLowerCase().endsWith('.rtf') || rawContent.includes('{\\rtf') || rawContent.includes('\\rtf');
-          const cleanText = isRtf ? unescapeRtf(rawContent) : rawContent;
-          let parsed = parseLyricCues(cleanText);
-
-          // If raw input doesn't have standard bracketed timestamps, auto-spread across audio duration
-          const hasTimestamps = /\[\d{2}:\d{2}/.test(cleanText);
-          if (!hasTimestamps && parsed.length > 0) {
-            const targetDuration = duration > 0 ? duration : 218.2;
-            parsed = autoSpreadLyricTimings(parsed, targetDuration, 8);
-            const formattedLrc = formatLyricCuesToLrc(parsed);
-            setLrcInputText(formattedLrc);
-            setLyrics(parsed);
-          } else {
-            setLrcInputText(cleanText);
-            setLyrics(parsed);
-          }
-        }
-      };
-      reader.readAsText(file);
-    }
-  };
-
-  const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setAudioUrl(url);
-      setCustomAudioName(file.name);
-      localStorage.setItem('omlila_saved_audio_name', file.name);
-      await saveAudioFile(file);
-    }
-  };
-
-  const handleBgMediaUpload = async (file: File) => {
-    const url = URL.createObjectURL(file);
-    setBgMediaUrl(url);
-    const id = `upload_${Date.now()}`;
-    await saveMediaFile(id, file);
-    setMediaItems([
-      ...mediaItems,
-      {
-        id,
-        name: file.name,
-        type: file.type.startsWith('video/') ? 'video' : 'image',
-        url,
-        durationSec: 5.0,
-      },
-    ]);
+    setExportConfig((prev) => ({
+      ...prev,
+      aspectRatio: config.aspectRatio,
+      quality: config.quality,
+    }));
+    setSelection({ kind: 'none' });
+    seek(0);
+    showNotice('Created new project in studio');
   };
 
   const handleStartExport = async () => {
     pause();
     setIsExportModalOpen(true);
 
-    const qCfg = QUALITY_CONFIGS[exportConfig.quality];
-    const dims = qCfg.getDimensions(exportConfig.aspectRatio);
+    const activeExportConfig: ExportConfig = {
+      ...exportConfig,
+      clipRange: styleConfig.clipRange,
+    };
+
+    const qCfg = QUALITY_CONFIGS[activeExportConfig.quality];
+    const dims = qCfg.getDimensions(activeExportConfig.aspectRatio);
 
     setExportStatus({
       isExporting: true,
       progress: 0,
       currentFrame: 0,
       totalFrames: 0,
-      fps: exportConfig.fps,
-      quality: exportConfig.quality,
+      fps: activeExportConfig.fps,
+      quality: activeExportConfig.quality,
       resolutionText: `${dims.width}x${dims.height}`,
       stage: 'rendering-video',
     });
@@ -496,7 +682,7 @@ export default function App() {
         lyrics,
         audioUrl || '',
         styleConfig,
-        exportConfig,
+        activeExportConfig,
         (status) => setExportStatus(status),
         undefined,
         mediaItems
@@ -508,8 +694,8 @@ export default function App() {
         progress: 0,
         currentFrame: 0,
         totalFrames: 0,
-        fps: exportConfig.fps,
-        quality: exportConfig.quality,
+        fps: activeExportConfig.fps,
+        quality: activeExportConfig.quality,
         resolutionText: `${dims.width}x${dims.height}`,
         stage: 'error',
         errorMessage: err.message || 'Failed to export video',
@@ -517,6 +703,51 @@ export default function App() {
     }
   };
 
+  // Keyboard shortcuts (safely ignored while typing in inputs/textareas/selects)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (isExportModalOpen || isAutoWizardOpen) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seek(Math.min(duration, currentTime + 1));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seek(Math.max(0, currentTime - 1));
+      } else if (e.key === 'Escape' && selection.kind !== 'none') {
+        setSelection({ kind: 'none' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isExportModalOpen,
+    isAutoWizardOpen,
+    handleTogglePlay,
+    handleSplitAtPlayhead,
+    handleUndo,
+    handleRedo,
+    seek,
+    duration,
+    currentTime,
+    selection.kind,
+  ]);
+
+  // Keep external automation bridge 100% compatible
   const latestStateRef = useRef({
     lyrics,
     lrcText: lrcInputText,
@@ -564,7 +795,7 @@ export default function App() {
       addMediaItem: (item) => setMediaItems((prev) => [...prev, item]),
       setAudioUrl: (url) => setAudioUrl(url),
       play: handleTogglePlay,
-      pause: pause,
+      pause,
       togglePlay: handleTogglePlay,
       seek: (sec) => seek(sec),
       exportMP4: async (opts = {}) => {
@@ -572,6 +803,7 @@ export default function App() {
           aspectRatio: opts.aspectRatio || aspectRatio,
           quality: opts.quality || exportConfig.quality,
           fps: opts.fps || exportConfig.fps || 30,
+          clipRange: styleConfig.clipRange,
         };
         const blob = await exportLyricalVideoMP4(
           lyrics,
@@ -580,161 +812,233 @@ export default function App() {
           targetConfig,
           (status) => {
             setExportStatus(status);
-            if (opts.onProgress) {
-              opts.onProgress(status.progress, status.stage);
-            }
+            if (opts.onProgress) opts.onProgress(status.progress, status.stage);
           },
           undefined,
           mediaItems
         );
-        const filename = `lyrical_video_${targetConfig.quality}_${Date.now()}.mp4`;
-        return { blob, filename, duration };
+        return {
+          blob,
+          filename: `omlila_video_${targetConfig.quality}_${Date.now()}.mp4`,
+          duration,
+        };
       },
     });
-
     (window as any).triggerStudioExport = handleStartExport;
-    (window as any).runDirectExport = () => exportLyricalVideoMP4(lyrics, audioUrl || '', styleConfig, exportConfig, undefined, undefined, mediaItems);
     (window as any).exportLyricalVideoMP4 = exportLyricalVideoMP4;
   }, []);
 
-  const formatTime = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  };
+  const effectiveWindow = getEffectiveTimeWindow(duration, styleConfig.clipRange);
 
   return (
-    <div className={`min-h-screen md-surface flex flex-col selection:bg-blue-500 selection:text-white transition-colors duration-300`}>
-      {/* Studio Header Bar - MD3 Top App Bar */}
-      <header className={`sticky top-0 z-40 bg-[var(--md-sys-color-surface-container)] px-4 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-3 shadow-[var(--md-sys-elevation-2)]`}>
-        <div className="flex items-center gap-3 sm:gap-4">
-          <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[var(--md-sys-color-primary-container)] flex items-center justify-center shadow-[var(--md-sys-elevation-1)] shrink-0`}>
-            <Video className="w-5 h-5 sm:w-6 sm:h-6 text-[var(--md-sys-color-on-primary-container)]" aria-hidden="true" />
+    <div className="min-h-screen md-surface flex flex-col">
+      {/* SLIM SINGLE-ROW STUDIO HEADER (56px) */}
+      <header className="sticky top-0 z-40 h-14 px-3 sm:px-5 bg-[var(--md-sys-color-surface-container)] border-b border-[var(--md-sys-color-outline-variant)] flex items-center justify-between gap-2">
+        {/* Left: Brand & Auto-save indicator */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0">
+            <Video className="w-4 h-4" aria-hidden="true" />
           </div>
-          <div>
-            <div className="flex flex-col">
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-bold text-[var(--md-sys-color-on-surface)] m-0">
-                  Omlila Video Generator
-                </h1>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]">
-                  4K WebCodecs
-                </span>
-              </div>
-              {isLyricistEnabled && (
-                <div className="flex items-center gap-2 mt-2">
-                  <button
-                    onClick={() => setMainView('studio')}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium transition ${
-                      mainView === 'studio'
-                        ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
-                        : 'bg-transparent text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-highest)]'
-                    }`}
-                  >
-                    🎬 4K Studio
-                  </button>
-                  <button
-                    onClick={() => setMainView('playground')}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium transition ${
-                      mainView === 'playground'
-                        ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
-                        : 'bg-transparent text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-highest)]'
-                    }`}
-                  >
-                    🎵 AI Lyricist Lab
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {/* Auto-Saved Confirmation Status Badge */}
-          {lastSavedTimestamp && (
-            <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[12px] font-medium text-[var(--md-sys-color-on-tertiary-container)]">
-              <CheckCircle2 className="w-4 h-4 text-[var(--md-sys-color-on-tertiary-container)]" aria-hidden="true" />
-              <span>Saved {lastSavedTimestamp}</span>
-            </div>
-          )}
-
-          {/* Project Backup Download (.json) */}
-          <button
-            type="button"
-            onClick={handleExportProjectBackup}
-            title="Download project backup file (.json)"
-            aria-label="Download project backup JSON file for future reference"
-            className="md-button-outlined flex items-center gap-2"
-          >
-            <Save className="w-5 h-5" aria-hidden="true" />
-            <span className="hidden sm:inline">Save</span>
-          </button>
-
-          {/* Project Backup Load (.json) */}
-          <label className="md-button-outlined flex items-center gap-2 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500">
-            <Upload className="w-5 h-5" aria-hidden="true" />
-            <span className="hidden sm:inline">Load</span>
-            <input
-              type="file"
-              accept=".json"
-              onChange={handleImportProjectBackup}
-              className="hidden"
-            />
-          </label>
-
-          {/* Studio UI Theme Picker */}
-          <div className="flex items-center gap-2 md-surface-container-high px-4 py-2 text-sm border border-[var(--md-sys-color-outline-variant)]">
-            <Palette className="w-5 h-5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
-            <label htmlFor="workspace-theme-select" className="sr-only">Workspace UI Theme</label>
-            <select
-              id="workspace-theme-select"
-              value={workspaceTheme}
-              onChange={(e) => setWorkspaceTheme(e.target.value as AppWorkspaceTheme)}
-              className="bg-transparent text-sm font-medium text-[var(--md-sys-color-on-surface)] focus-visible:outline-none cursor-pointer"
-            >
-              {WORKSPACE_THEMES.map((theme) => (
-                <option key={theme.id} value={theme.id} className="bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)]">
-                  🎨 {theme.name}
-                </option>
-              ))}
-            </select>
+          <div className="hidden md:flex items-center gap-2 min-w-0">
+            <h1 className="text-sm font-bold text-[var(--md-sys-color-on-surface)] tracking-[-0.01em] truncate m-0">
+              Omlila Studio
+            </h1>
+            {lastSavedTimestamp && (
+              <span
+                title={`Auto-saved at ${lastSavedTimestamp}`}
+                className="hidden xl:inline-flex items-center gap-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]"
+              >
+                <Check className="w-3 h-3 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                <span>Saved</span>
+              </span>
+            )}
           </div>
 
           {isLyricistEnabled && (
+            <div className="hidden md:flex items-center gap-1 ml-2 pl-2 border-l border-[var(--md-sys-color-outline-variant)]">
+              <button
+                type="button"
+                onClick={() => setMainView('studio')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                  mainView === 'studio'
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)]'
+                }`}
+              >
+                Studio
+              </button>
+              <button
+                type="button"
+                onClick={() => setMainView('playground')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                  mainView === 'playground'
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)]'
+                }`}
+              >
+                AI Lyricist
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Center: Creator Format Switcher */}
+        <div
+          role="group"
+          aria-label="Video format selector"
+          className="flex items-center p-1 rounded-xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]"
+        >
+          {([
+            { id: '9:16', label: 'Reels', sub: '9:16', icon: Smartphone },
+            { id: '16:9', label: 'YouTube', sub: '16:9', icon: Monitor },
+            { id: '1:1', label: 'Square', sub: '1:1', icon: Square },
+          ] as const).map(({ id, label, sub, icon: Icon }) => {
+            const active = aspectRatio === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  recordHistory();
+                  setAspectRatio(id);
+                }}
+                aria-pressed={active}
+                title={`${label} (${sub})`}
+                className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  active
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">{label}</span>
+                <span className="font-mono text-[10px] opacity-80">{sub}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right: Undo/Redo + Quick Start + Export + Compact Project Menu */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="hidden md:flex items-center gap-0.5 mr-1">
             <button
               type="button"
-              onClick={() => setIsLyricistModalOpen(true)}
-              aria-label="Open AI Nepali Lyricist Generator"
-              className="md-button-tonal flex items-center gap-2"
+              onClick={handleUndo}
+              disabled={!history.canUndo}
+              title="Undo (Cmd/Ctrl+Z)"
+              aria-label="Undo"
+              className="p-1.5 rounded-lg text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
             >
-              <Sparkles className="w-5 h-5" aria-hidden="true" />
-              <span>AI Lyricist</span>
+              <Undo2 className="w-4 h-4" aria-hidden="true" />
             </button>
-          )}
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!history.canRedo}
+              title="Redo (Cmd/Ctrl+Shift+Z)"
+              aria-label="Redo"
+              className="p-1.5 rounded-lg text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Redo2 className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={() => setIsAutoWizardOpen(true)}
-            aria-label="Open Auto Lyrical Video Generator Wizard"
-            className="md-button-tonal flex items-center gap-2"
+            className="md-button-outlined !py-1.5 !px-2.5 sm:!px-3 !text-xs inline-flex items-center gap-1.5"
           >
-            <Wand2 className="w-5 h-5" aria-hidden="true" />
-            <span>Auto Video</span>
+            <Wand2 className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+            <span className="hidden sm:inline">Quick Start</span>
           </button>
 
           <button
             type="button"
             onClick={() => setIsExportModalOpen(true)}
-            aria-label={`Export MP4 Video in ${exportConfig.quality}`}
-            className="md-button-filled flex items-center gap-2 ml-2"
+            className="md-button-filled !py-1.5 !px-3 sm:!px-3.5 !text-xs inline-flex items-center gap-1.5"
           >
-            <Download className="w-5 h-5" aria-hidden="true" />
-            <span>Export ({exportConfig.quality})</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export</span>
           </button>
+
+          {/* Secondary Actions & Settings Overflow Menu */}
+          <div className="relative" data-project-menu="true">
+            <button
+              type="button"
+              onClick={() => setIsProjectMenuOpen((v) => !v)}
+              aria-expanded={isProjectMenuOpen}
+              aria-label="Project and studio settings menu"
+              className="p-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+            </button>
+
+            {isProjectMenuOpen && (
+              <div
+                data-project-menu="true"
+                className="absolute right-0 mt-2 w-64 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline)] shadow-[var(--md-sys-elevation-4)] p-2 space-y-1 z-50 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={handleExportProjectBackup}
+                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--md-sys-color-surface-container-highest)] flex items-center gap-2 text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                  <span>Save Project Backup (.json)</span>
+                </button>
+
+                <label className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-[var(--md-sys-color-surface-container-highest)] flex items-center gap-2 text-[var(--md-sys-color-on-surface)] cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                  <span>Load Project Backup (.json)</span>
+                  <input type="file" accept=".json" onChange={handleImportProjectBackup} className="hidden" />
+                </label>
+
+                <div className="pt-1.5 mt-1 border-t border-[var(--md-sys-color-outline-variant)] px-2.5 py-1.5 space-y-1.5">
+                  <label htmlFor="studio-theme-menu-select" className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] inline-flex items-center gap-1.5">
+                    <Palette className="w-3 h-3" aria-hidden="true" />
+                    <span>Studio Appearance</span>
+                  </label>
+                  <select
+                    id="studio-theme-menu-select"
+                    value={workspaceTheme}
+                    onChange={(e) => setWorkspaceTheme(e.target.value as AppWorkspaceTheme)}
+                    className="w-full rounded-lg bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] px-2 py-1.5 text-xs text-[var(--md-sys-color-on-surface)]"
+                  >
+                    {WORKSPACE_THEMES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="pt-1.5 mt-1 border-t border-[var(--md-sys-color-outline-variant)] px-2.5 py-1.5 space-y-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                  <div className="font-medium text-[var(--md-sys-color-on-surface)] inline-flex items-center gap-1.5">
+                    <Keyboard className="w-3 h-3" aria-hidden="true" />
+                    <span>Shortcuts</span>
+                  </div>
+                  <div className="flex justify-between"><span>Play / Pause</span><kbd className="font-mono">Space</kbd></div>
+                  <div className="flex justify-between"><span>Split Clip</span><kbd className="font-mono">S</kbd></div>
+                  <div className="flex justify-between"><span>Undo / Redo</span><kbd className="font-mono">⌘Z / ⇧⌘Z</kbd></div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Main Workspace Grid */}
+      {/* Non-blocking subtle status toast */}
+      {toastMsg && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 px-3.5 py-2 rounded-xl bg-[var(--md-sys-color-surface-container-highest)] border border-[var(--md-sys-color-primary)]/50 text-xs font-medium text-[var(--md-sys-color-on-surface)] shadow-[var(--md-sys-elevation-4)]"
+        >
+          {toastMsg}
+        </div>
+      )}
+
+      {/* MAIN WORKSPACE */}
       {isLyricistEnabled && mainView === 'playground' ? (
         <NepaliLyricistPlaygroundPage
           onImportToStudio={(lrcContent) => {
@@ -744,21 +1048,20 @@ export default function App() {
           onNavigateToStudio={() => setMainView('studio')}
         />
       ) : (
-      <div className="flex-1 w-full flex flex-col items-center">
-        <main className="flex-1 w-full max-w-[2400px] px-4 md:px-6 lg:px-8 py-6 grid grid-cols-1 xl:grid-cols-12 gap-6 lg:gap-8">
-          {/* Left Column: Canvas Viewport & Audio Timeline (7 cols) */}
-          <div className="xl:col-span-7 flex flex-col gap-6 lg:gap-8">
-            {/* Canvas Viewport */}
-            <div className={`md-surface-container p-6 flex flex-col items-center justify-center min-h-[520px]`}>
+        <main className="flex-1 w-full max-w-[1920px] mx-auto px-3 sm:px-5 py-3 grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+          {/* LEFT STAGE: Live Preview + Audio Waveform + Horizontal Visual Storyboard (8 cols) */}
+          <div className="lg:col-span-8 flex flex-col gap-3 min-w-0">
+            <div className="md-surface-container p-3">
               <CanvasViewport
                 lyrics={lyrics}
                 currentTime={currentTime}
                 style={styleConfig}
                 aspectRatio={aspectRatio}
-                onAspectRatioChange={setAspectRatio}
                 bgMediaUrl={bgMediaUrl}
                 mediaItems={mediaItems}
-                onStyleChange={setStyleConfig}
+                onStyleChange={(nextStyle) => {
+                  setStyleConfig(nextStyle);
+                }}
                 isPlaying={isPlaying}
                 togglePlay={handleTogglePlay}
                 duration={duration}
@@ -769,194 +1072,162 @@ export default function App() {
               />
             </div>
 
-            {/* Audio Playback Controls Bar */}
-            <div className={`md-surface-container p-6 space-y-6`}>
-              {/* Timeline Slider & Track Info */}
-              <div className="space-y-3">
-                <div className="flex justify-between items-center text-sm font-medium text-[var(--md-sys-color-on-surface-variant)]">
-                  <div className="flex items-center gap-2">
-                    <Volume2 className="w-4 h-4 text-[var(--md-sys-color-primary)]" />
-                    <span className="font-bold text-[var(--md-sys-color-on-surface)] truncate max-w-[220px]">
-                      {customAudioName}
-                    </span>
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-highest)] font-mono text-[var(--md-sys-color-primary)] font-bold">
-                      {isPlaying ? '▶ Playing' : '⏸ Ready'}
-                    </span>
-                  </div>
-                  <div className="flex gap-2 tabular-nums font-mono font-bold text-[var(--md-sys-color-primary)]">
-                    <span>{formatTime(currentTime)}</span>
-                    <span className="text-zinc-500">/</span>
-                    <span>{formatTime(duration)}</span>
-                  </div>
-                </div>
-                <input
-                  id="playback-timeline-slider"
-                  type="range"
-                  min={0}
-                  max={duration || 30}
-                  step={0.05}
-                  value={currentTime}
-                  onChange={(e) => seek(Number(e.target.value))}
-                  className="w-full accent-[var(--md-sys-color-primary)] h-2 bg-[var(--md-sys-color-surface-container-highest)] rounded-full appearance-none cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none"
-                />
-              </div>
+            <AudioWaveformBar
+              audioUrl={audioUrl}
+              audioName={customAudioName}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              duration={duration}
+              volume={volume}
+              videoFadeInSec={styleConfig.videoFadeInSec}
+              videoFadeOutSec={styleConfig.videoFadeOutSec}
+              audioFadeInSec={styleConfig.audioFadeInSec}
+              audioFadeOutSec={styleConfig.audioFadeOutSec}
+              clipRange={styleConfig.clipRange}
+              onTogglePlay={handleTogglePlay}
+              onSeek={seek}
+              onVolumeChange={setVolume}
+              onUploadAudio={handleAudioFileUpload}
+              onQuickClipRange={handleQuickClipRange}
+            />
 
-              {/* Playback Buttons & Volume */}
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-                  <button
-                    type="button"
-                    onClick={handleTogglePlay}
-                    aria-label={isPlaying ? 'Pause playback' : 'Start playback'}
-                    className={`w-14 h-14 sm:w-16 sm:h-16 rounded-[20px] sm:rounded-[24px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] flex items-center justify-center shadow-[var(--md-sys-elevation-3)] hover:shadow-[var(--md-sys-elevation-4)] transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] shrink-0`}
-                  >
-                    {isPlaying ? <Pause className="w-7 h-7 sm:w-8 sm:h-8" aria-hidden="true" /> : <Play className="w-7 h-7 sm:w-8 sm:h-8 ml-1" aria-hidden="true" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => seek(0)}
-                    aria-label="Restart audio from beginning"
-                    className="md-button-tonal !p-3 sm:!p-4 !rounded-full shrink-0"
-                  >
-                    <RotateCcw className="w-5 h-5 sm:w-6 sm:h-6" aria-hidden="true" />
-                  </button>
-
-                  <label className="md-button-outlined cursor-pointer flex items-center gap-2 text-xs sm:text-sm shrink-0 shadow-sm">
-                    <Upload className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
-                    <span>Upload Audio</span>
-                    <input
-                      type="file"
-                      accept="audio/*,.wav,.mp3,.aac,.flac,.m4a,.ogg"
-                      onChange={handleAudioFileUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-
-                {/* Volume Slider */}
-                <div className="flex items-center gap-3 shrink-0 ml-auto">
-                  <Volume2 className="w-5 h-5 text-[var(--md-sys-color-on-surface-variant)]" aria-hidden="true" />
-                  <label htmlFor="volume-control-slider" className="sr-only">Volume</label>
-                  <input
-                    id="volume-control-slider"
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={volume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                    className="w-24 sm:w-28 accent-[var(--md-sys-color-primary)] h-2 bg-[var(--md-sys-color-surface-container-highest)] rounded-full appearance-none cursor-pointer"
-                  />
-                </div>
-              </div>
-            </div>
+            <HorizontalStoryboard
+              mediaItems={mediaItems}
+              currentTime={currentTime}
+              audioDuration={effectiveWindow.durationSec}
+              globalTransitionType={styleConfig.sequenceTransitionType || 'crossfade'}
+              introCard={styleConfig.introCard}
+              outroCard={styleConfig.outroCard}
+              selection={selection}
+              onSelect={setSelection}
+              onUpdateMediaItems={(next) => {
+                recordHistory();
+                setMediaItems(next);
+              }}
+              onUploadFiles={handleUploadStoryboardFiles}
+              onAutoFit={handleAutoFitStoryboard}
+              onSplitAtPlayhead={handleSplitAtPlayhead}
+              onSeek={seek}
+              onUpdateTransition={handleUpdateTransition}
+            />
           </div>
 
-          {/* Right Column: Studio Controls & Sequencer (5 cols) */}
-          <div className="xl:col-span-5 flex flex-col gap-6 lg:gap-8">
-            {/* Demo Audio Presets Bar */}
-            <div className={`md-surface-container p-4 flex items-center gap-3 overflow-x-auto`} role="group" aria-label="Demo Audio Presets">
-              <span className="text-sm text-[var(--md-sys-color-on-surface-variant)] font-medium px-2 whitespace-nowrap flex items-center gap-2">
-                <Wand2 className="w-4 h-4 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
-                <span>Demo Audio:</span>
-              </span>
-              {SAMPLE_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(p.id)}
-                  aria-label={`Load demo preset ${p.title}`}
-                  className="md-button-tonal !py-1.5 !px-4 !text-sm whitespace-nowrap flex items-center gap-2"
+          {/* RIGHT PANEL: Contextual Inspector (when Intro/Outro/Clip selected) OR Calm 3-Tab Studio Controls (4 cols) */}
+          <aside className="lg:col-span-4 flex flex-col gap-3.5 min-w-0">
+            {selection.kind !== 'none' ? (
+              <ContextualInspector
+                selection={selection}
+                mediaItems={mediaItems}
+                style={styleConfig}
+                currentTime={currentTime}
+                audioDuration={effectiveWindow.durationSec}
+                onClose={() => setSelection({ kind: 'none' })}
+                onUpdateStyle={(updater) => {
+                  recordHistory();
+                  setStyleConfig(updater);
+                }}
+                onUpdateMediaItems={(next) => {
+                  recordHistory();
+                  setMediaItems(next);
+                }}
+                onSplitAtPlayhead={handleSplitAtPlayhead}
+                onSeek={seek}
+              />
+            ) : (
+              <>
+                {/* 3 Calm Creator Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Studio tools"
+                  className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]"
                 >
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                  <span>{p.title}</span>
-                </button>
-              ))}
-            </div>
+                  {([
+                    { id: 'look', label: 'Look', icon: Sliders },
+                    { id: 'text', label: 'Captions', icon: Type },
+                    { id: 'audio', label: 'Fades & Audio', icon: Music },
+                  ] as const).map(({ id, label, icon: Icon }) => {
+                    const active = activeTab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveTab(id)}
+                        className={`py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                          active
+                            ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                            : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* 3-Tab Studio Navigation */}
-            <div className={`flex md-surface-container-high p-1.5`} role="tablist" aria-label="Studio Editor Tabs">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'styles'}
-                onClick={() => setActiveTab('styles')}
-                className={`flex-1 py-2.5 rounded-[12px] text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'styles' ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] shadow-sm' : 'text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-highest)]'
-                }`}
-              >
-                <Sliders className="w-5 h-5" aria-hidden="true" />
-                <span>Style</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'media'}
-                onClick={() => setActiveTab('media')}
-                className={`flex-1 py-2.5 rounded-[12px] text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'media' ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] shadow-sm' : 'text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-highest)]'
-                }`}
-              >
-                <Layers className="w-5 h-5" aria-hidden="true" />
-                <span>Sequence</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'lyrics'}
-                onClick={() => setActiveTab('lyrics')}
-                className={`flex-1 py-2.5 rounded-[12px] text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'lyrics' ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] shadow-sm' : 'text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-highest)]'
-                }`}
-              >
-                <FileText className="w-5 h-5" aria-hidden="true" />
-                <span>Lyrics</span>
-              </button>
-            </div>
-
-            {/* Tab Contents */}
-            <div className="flex-1">
-              {activeTab === 'styles' ? (
-                <LyricStylingControls
-                  style={styleConfig}
-                  onChange={setStyleConfig}
-                  onBgUpload={handleBgMediaUpload}
-                />
-              ) : activeTab === 'media' ? (
-                <MediaSequencer
-                  mediaItems={mediaItems}
-                  onUpdateMediaItems={setMediaItems}
-                  audioDuration={duration}
-                  style={styleConfig}
-                  onStyleChange={setStyleConfig}
-                  currentTime={currentTime}
-                />
-              ) : (
-                <LyricTimelineEditor
-                  lyrics={lyrics}
-                  onUpdateLyrics={(newLyrics) => {
-                    setLyrics(newLyrics);
-                    setLrcInputText(formatLyricCuesToLrc(newLyrics));
-                  }}
-                  onSeek={seek}
-                  onFileUpload={handleLrcFileUpload}
-                  rawLrcText={lrcInputText}
-                  onRawTextChange={handleLrcTextChange}
-                  currentTime={currentTime}
-                />
-              )}
-            </div>
-          </div>
+                {activeTab === 'look' ? (
+                  <StreamlinedLookPanel
+                    style={styleConfig}
+                    onChange={(nextStyle) => {
+                      recordHistory();
+                      setStyleConfig(nextStyle);
+                    }}
+                    onBgUpload={handleBgMediaUpload}
+                  />
+                ) : activeTab === 'text' ? (
+                  <StreamlinedTextPanel
+                    lyrics={lyrics}
+                    rawLrcText={lrcInputText}
+                    style={styleConfig}
+                    audioUrl={audioUrl}
+                    currentTime={currentTime}
+                    audioDuration={duration}
+                    onUpdateLyrics={(newLyrics) => {
+                      recordHistory();
+                      setLyrics(newLyrics);
+                      setLrcInputText(formatLyricCuesToLrc(newLyrics));
+                    }}
+                    onRawTextChange={handleLrcTextChange}
+                    onFileUpload={handleLrcFileUpload}
+                    onSeek={seek}
+                    onUpdateStyle={(updater) => {
+                      recordHistory();
+                      setStyleConfig(updater);
+                    }}
+                  />
+                ) : (
+                  <AudioFadesPanel
+                    audioName={customAudioName}
+                    duration={duration}
+                    style={styleConfig}
+                    mediaItems={mediaItems}
+                    onUploadAudio={handleAudioFileUpload}
+                    onSelectDemoPreset={handleSelectPreset}
+                    onUpdateStyle={(updater) => {
+                      recordHistory();
+                      setStyleConfig(updater);
+                    }}
+                    onUpdateMediaItems={(next) => {
+                      recordHistory();
+                      setMediaItems(next);
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </aside>
         </main>
-      </div>
       )}
 
-
+      {/* EXPORT MODAL */}
       {isExportModalOpen && (
         <ExportModal
           status={exportStatus}
           exportConfig={exportConfig}
+          durationSec={effectiveWindow.durationSec}
+          isClippedRange={effectiveWindow.isClipped}
           onConfigChange={setExportConfig}
           onStartExport={handleStartExport}
           onClose={() => {
@@ -975,6 +1246,7 @@ export default function App() {
         />
       )}
 
+      {/* QUICK START BUILDER MODAL */}
       {isAutoWizardOpen && (
         <AutoVideoWizardModal
           currentAudioDuration={duration}

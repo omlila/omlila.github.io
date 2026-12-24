@@ -3,6 +3,7 @@ import type { ExportConfig, ExportStatus, LyricLine, MediaSequenceItem, StyleCon
 import { QUALITY_CONFIGS } from '../types';
 import { renderLyricFrame } from './canvasRenderer';
 import { calculateSceneTransition, calculateVideoTime } from './videoSequencerEngine';
+import { calculateFadeMultiplier, getEffectiveTimeWindow } from './studioTimeline';
 
 /**
  * Finds the first supported VideoEncoderConfig for the target resolution and browser.
@@ -226,10 +227,17 @@ export async function exportLyricalVideoMP4(
     ? mediaItems.reduce((acc, item) => acc + item.durationSec, 0)
     : 0;
 
-  const durationSec = audioDurationSec > 0
+  const fullDurationSec = audioDurationSec > 0
     ? audioDurationSec
     : Math.max(10, maxLyricEnd + 1, sequenceEnd);
+  const effectiveClipRange = exportConfig.clipRange ?? style.clipRange;
+  const exportWindow = getEffectiveTimeWindow(fullDurationSec, effectiveClipRange);
+  const durationSec = exportWindow.durationSec;
   const totalFrames = Math.ceil(durationSec * fps);
+  const exportStyle: StyleConfig = {
+    ...style,
+    clipRange: effectiveClipRange,
+  };
 
   if (typeof window.VideoEncoder === 'undefined') {
     throw new Error(
@@ -295,9 +303,19 @@ export async function exportLyricalVideoMP4(
 
       audioEncoder.configure(usedConfig);
 
-      const totalSamples = audioBuffer.length;
+      const startSample = Math.min(
+        audioBuffer.length,
+        Math.max(0, Math.floor(exportWindow.startSec * audioSampleRate))
+      );
+      const endSample = Math.min(
+        audioBuffer.length,
+        Math.max(startSample + 1, Math.ceil(exportWindow.endSec * audioSampleRate))
+      );
+      const totalSamples = Math.max(0, endSample - startSample);
       const samplesPerFrame = 1024;
       const sourceChannels = audioBuffer.numberOfChannels;
+      const audioFadeInSec = style.audioFadeInSec ?? 0;
+      const audioFadeOutSec = style.audioFadeOutSec ?? 0;
 
       const channelData: Float32Array[] = [];
       for (let c = 0; c < Math.min(sourceChannels, audioChannels); c++) {
@@ -313,8 +331,22 @@ export async function exportLyricalVideoMP4(
         const planarBuffer = new Float32Array(audioChannels * samplesPerFrame);
         for (let c = 0; c < audioChannels; c++) {
           const src = c < channelData.length ? channelData[c] : channelData[0];
-          const slice = src.subarray(offset, offset + frameCount);
-          planarBuffer.set(slice, c * samplesPerFrame);
+          const destOffset = c * samplesPerFrame;
+          if (audioFadeInSec > 0 || audioFadeOutSec > 0) {
+            for (let i = 0; i < frameCount; i++) {
+              const sampleTimeSec = (offset + i) / audioSampleRate;
+              const gain = calculateFadeMultiplier(
+                sampleTimeSec,
+                durationSec,
+                audioFadeInSec,
+                audioFadeOutSec
+              );
+              planarBuffer[destOffset + i] = src[startSample + offset + i] * gain;
+            }
+          } else {
+            const slice = src.subarray(startSample + offset, startSample + offset + frameCount);
+            planarBuffer.set(slice, destOffset);
+          }
         }
 
         const audioData = new AudioData({
@@ -413,7 +445,8 @@ export async function exportLyricalVideoMP4(
       if (encoderError || (videoEncoder.state as string) === 'closed') break;
     }
 
-    const timeSec = frameIdx / fps;
+    const localFrameTimeSec = frameIdx / fps;
+    const timeSec = exportWindow.startSec + localFrameTimeSec;
 
     // Determine active background item for current timeSec using robust sequencer engine
     let activeFrameBg = bgMedia;
@@ -481,8 +514,8 @@ export async function exportLyricalVideoMP4(
       height,
       lyrics,
       timeSec,
-      durationSec,
-      style,
+      fullDurationSec,
+      exportStyle,
       activeFrameBg,
       nextFrameBg,
       transitionProgress,
@@ -491,7 +524,7 @@ export async function exportLyricalVideoMP4(
       transitionType
     );
 
-    const timestampMicroseconds = Math.round(timeSec * 1_000_000);
+    const timestampMicroseconds = Math.round(localFrameTimeSec * 1_000_000);
     const videoFrame = new VideoFrame(canvas, {
       timestamp: timestampMicroseconds,
       duration: frameDurationUs,

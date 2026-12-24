@@ -1,4 +1,5 @@
 import type { LyricLine, MotionCurve, StyleConfig, BackgroundTransformConfig, SceneTransitionType } from '../types';
+import { calculateFadeMultiplier, calculateTitleCardState, getEffectiveTimeWindow } from './studioTimeline';
 
 /**
  * OpenReel-inspired Easing Functions for High-Quality Keyframe Animations.
@@ -431,7 +432,8 @@ export function renderLyricFrame(
   const beatStrength = style.enableBeatSync ? Math.min(1.0, (realBeat !== undefined ? realBeat : simulatedBeat) * (style.beatSyncSensitivity ?? 1.0)) : 0;
 
   // B11: Beat Shake Canvas
-  if (style.enableBeatShake && beatStrength > 0.6) {
+  const didBeatShake = Boolean(style.enableBeatShake && beatStrength > 0.6);
+  if (didBeatShake) {
     const shakeAmt = (beatStrength - 0.6) * (style.beatShakeIntensity ?? 5) * (width / 1080);
     ctx.save();
     ctx.translate((Math.random() - 0.5) * shakeAmt * 2, (Math.random() - 0.5) * shakeAmt * 2);
@@ -447,9 +449,199 @@ export function renderLyricFrame(
     ctx.restore();
   }
 
-  // OPTIONAL LYRICS CHECK: If showLyrics is false, skip text rendering altogether
-  if (style.showLyrics === false) {
+  // Effective timeline window for Intro/Outro cards and Master Video Fade In/Out
+  const effectiveWindow = getEffectiveTimeWindow(duration, style.clipRange);
+  const localWindowTime = Math.max(0, currentTime - effectiveWindow.startSec);
+  const activeCardState = calculateTitleCardState(
+    localWindowTime,
+    effectiveWindow.durationSec,
+    style.introCard,
+    style.outroCard
+  );
+
+  // Shared finalization pass: draws Intro/Outro Title Card, Watermark, and Master Video Fade In/Out
+  const finalizeFrame = () => {
+    if (didBeatShake) {
+      ctx.restore();
+    }
+
+    // 1. Intro / Outro Studio Title Card Overlay
+    if (activeCardState && activeCardState.alpha > 0.01) {
+      const { card, alpha, progress } = activeCardState;
+      const baseScale = width / 1080;
+      const isVertical = height > width;
+      ctx.save();
+
+      // Card backdrop (clean cinema darkness or soft scrim over video)
+      const backdropOpacity = card.backgroundMode === 'dark-backdrop' ? 0.88 * alpha : 0.42 * alpha;
+      const bgGrad = ctx.createRadialGradient(
+        width / 2,
+        height / 2,
+        Math.min(width, height) * 0.1,
+        width / 2,
+        height / 2,
+        Math.max(width, height) * 0.72
+      );
+      if (card.style === 'cinema-gold') {
+        bgGrad.addColorStop(0, `rgba(22, 16, 8, ${backdropOpacity * 0.85})`);
+        bgGrad.addColorStop(1, `rgba(6, 5, 4, ${Math.min(0.96, backdropOpacity * 1.15)})`);
+      } else {
+        bgGrad.addColorStop(0, `rgba(10, 12, 16, ${backdropOpacity * 0.8})`);
+        bgGrad.addColorStop(1, `rgba(5, 6, 9, ${Math.min(0.96, backdropOpacity * 1.15)})`);
+      }
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Gentle zoom-settle motion on card entry
+      const cardScale = 0.96 + Math.min(1, progress * 2.5) * 0.04;
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(cardScale, cardScale);
+      ctx.globalAlpha = alpha;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const maxCardWidth = width * (isVertical ? 0.84 : 0.76);
+      const wrapCardLines = (raw: string, fontStr: string): string[] => {
+        ctx.font = fontStr;
+        const words = raw.trim().split(/\s+/);
+        const out: string[] = [];
+        let curr = '';
+        for (const w of words) {
+          const test = curr ? `${curr} ${w}` : w;
+          if (ctx.measureText(test).width > maxCardWidth && curr) {
+            out.push(curr);
+            curr = w;
+          } else {
+            curr = test;
+          }
+        }
+        if (curr) out.push(curr);
+        return out.slice(0, 3);
+      };
+
+      const titleSize = Math.round((isVertical ? 64 : 74) * baseScale);
+      const subSize = Math.round((isVertical ? 28 : 30) * baseScale);
+      const titleFontFamily =
+        card.style === 'cinema-gold'
+          ? '"Cinzel", "Tiro Devanagari Hindi", Georgia, serif'
+          : card.style === 'reels-bold'
+          ? '"Montserrat", "Noto Sans Devanagari", sans-serif'
+          : '"Inter", "Noto Sans Devanagari", sans-serif';
+      const titleWeight = card.style === 'reels-bold' ? '900' : card.style === 'cinema-gold' ? '700' : '800';
+      const titleFont = `${titleWeight} ${titleSize}px ${titleFontFamily}`;
+      const subFont = `500 ${subSize}px "Inter", "Noto Sans Devanagari", sans-serif`;
+
+      const titleText = card.style === 'reels-bold' ? card.title.toUpperCase() : card.title;
+      const titleLines = wrapCardLines(titleText, titleFont);
+      const lineSpacing = titleSize * 1.18;
+      const totalTitleH = titleLines.length * lineSpacing;
+      const hasSub = Boolean(card.subtitle && card.subtitle.trim().length > 0);
+      const blockOffsetY = hasSub ? -subSize * 0.85 : 0;
+
+      // Subtle gold accent rule above title for cinema-gold
+      if (card.style === 'cinema-gold') {
+        const ruleW = Math.round(110 * baseScale);
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
+        ctx.lineWidth = Math.max(2, 2.5 * baseScale);
+        ctx.beginPath();
+        ctx.moveTo(-ruleW / 2, blockOffsetY - totalTitleH / 2 - 28 * baseScale);
+        ctx.lineTo(ruleW / 2, blockOffsetY - totalTitleH / 2 - 28 * baseScale);
+        ctx.stroke();
+      }
+
+      // Render Title Lines
+      ctx.font = titleFont;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 18 * baseScale;
+      ctx.shadowOffsetY = 4 * baseScale;
+
+      titleLines.forEach((ln, idx) => {
+        const ly = blockOffsetY - totalTitleH / 2 + lineSpacing * (idx + 0.5);
+        if (card.style === 'reels-bold') {
+          ctx.lineWidth = Math.max(4, 8 * baseScale);
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+          ctx.strokeText(ln, 0, ly);
+          ctx.fillStyle = '#ffffff';
+        } else if (card.style === 'cinema-gold') {
+          ctx.fillStyle = '#fef08a';
+        } else {
+          ctx.fillStyle = '#f8fafc';
+        }
+        ctx.fillText(ln, 0, ly);
+      });
+
+      // Render Subtitle / Channel Handle / CTA Pill
+      if (hasSub) {
+        const subText = card.subtitle!.trim();
+        const subY = blockOffsetY + totalTitleH / 2 + 34 * baseScale;
+        ctx.font = subFont;
+        ctx.shadowBlur = 8 * baseScale;
+
+        if (card.style === 'subscribe-cta' || card.style === 'reels-bold') {
+          const measuredW = Math.min(maxCardWidth, ctx.measureText(subText).width + 52 * baseScale);
+          const pillH = subSize * 1.9;
+          const pillR = pillH / 2;
+          ctx.save();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = card.style === 'subscribe-cta' ? '#e11d48' : 'rgba(251, 191, 36, 0.95)';
+          ctx.beginPath();
+          ctx.roundRect(-measuredW / 2, subY - pillH / 2, measuredW, pillH, pillR);
+          ctx.fill();
+          ctx.fillStyle = card.style === 'subscribe-cta' ? '#ffffff' : '#0f172a';
+          ctx.font = `700 ${Math.round(subSize * 0.92)}px "Inter", "Noto Sans Devanagari", sans-serif`;
+          ctx.fillText(subText, 0, subY + 1 * baseScale);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = card.style === 'cinema-gold' ? 'rgba(254, 243, 199, 0.85)' : 'rgba(226, 232, 240, 0.85)';
+          ctx.fillText(subText, 0, subY);
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // 2. Watermark / Logo Overlay
+    if (style.enableWatermark && style.watermarkUrl && (ctx as any)._watermarkImg) {
+      const wImg = (ctx as any)._watermarkImg as HTMLImageElement;
+      if (wImg.complete && wImg.naturalWidth > 0) {
+        const wSize = width * ((style.watermarkSizePercent ?? 12) / 100);
+        const wRatio = wImg.naturalHeight / wImg.naturalWidth;
+        const wH = wSize * wRatio;
+        const margin = width * 0.03;
+        let wx = margin, wy = margin;
+        const pos = style.watermarkPosition ?? 'bottom-right';
+        if (pos === 'top-right') { wx = width - wSize - margin; wy = margin; }
+        else if (pos === 'bottom-left') { wx = margin; wy = height - wH - margin; }
+        else if (pos === 'bottom-right') { wx = width - wSize - margin; wy = height - wH - margin; }
+        else if (pos === 'center') { wx = (width - wSize) / 2; wy = (height - wH) / 2; }
+        ctx.save();
+        ctx.globalAlpha = style.watermarkOpacity ?? 0.7;
+        ctx.drawImage(wImg, wx, wy, wSize, wH);
+        ctx.restore();
+      }
+    }
+
+    // 3. Master Video Fade In / Fade Out Curtain (smooth fade from/to black)
+    const videoFadeMult = calculateFadeMultiplier(
+      localWindowTime,
+      effectiveWindow.durationSec,
+      style.videoFadeInSec ?? 0,
+      style.videoFadeOutSec ?? 0
+    );
+    if (videoFadeMult < 0.999) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, 1 - videoFadeMult));
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
+
     ctx.restore();
+  };
+
+  // OPTIONAL LYRICS CHECK: Skip text rendering if lyrics disabled OR a full-focus Intro/Outro card is active
+  if (style.showLyrics === false || activeCardState !== null) {
+    finalizeFrame();
     return;
   }
 
@@ -467,8 +659,8 @@ export function renderLyricFrame(
       (l) => currentTime > l.endTime && currentTime <= l.endTime + 0.25
     );
     if (justEndedIdx === -1) {
-      // In an instrumental intro / break / outro -> Render NOTHING!
-      ctx.restore();
+      // In an instrumental intro / break / outro -> Skip lyrics, still draw cards & fades!
+      finalizeFrame();
       return;
     }
     activeIndex = justEndedIdx;
@@ -894,26 +1086,5 @@ export function renderLyricFrame(
   // B13: Close ticker translate
   if (style.enableTickerMode) { ctx.restore(); }
 
-  // B8: Watermark / Logo Overlay
-  if (style.enableWatermark && style.watermarkUrl && (ctx as any)._watermarkImg) {
-    const wImg = (ctx as any)._watermarkImg as HTMLImageElement;
-    if (wImg.complete && wImg.naturalWidth > 0) {
-      const wSize = width * ((style.watermarkSizePercent ?? 12) / 100);
-      const wRatio = wImg.naturalHeight / wImg.naturalWidth;
-      const wH = wSize * wRatio;
-      const margin = width * 0.03;
-      let wx = margin, wy = margin;
-      const pos = style.watermarkPosition ?? 'bottom-right';
-      if (pos === 'top-right') { wx = width - wSize - margin; wy = margin; }
-      else if (pos === 'bottom-left') { wx = margin; wy = height - wH - margin; }
-      else if (pos === 'bottom-right') { wx = width - wSize - margin; wy = height - wH - margin; }
-      else if (pos === 'center') { wx = (width - wSize) / 2; wy = (height - wH) / 2; }
-      ctx.save();
-      ctx.globalAlpha = style.watermarkOpacity ?? 0.7;
-      ctx.drawImage(wImg, wx, wy, wSize, wH);
-      ctx.restore();
-    }
-  }
-
-  ctx.restore();
+  finalizeFrame();
 }

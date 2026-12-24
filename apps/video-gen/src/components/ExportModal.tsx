@@ -1,20 +1,78 @@
 import React, { useEffect } from 'react';
-import type { ExportConfig, ExportStatus, ResolutionQuality } from '../types';
+import type { AspectRatio, ExportConfig, ExportStatus, ResolutionQuality } from '../types';
 import { QUALITY_CONFIGS } from '../types';
-import { Download, CheckCircle, Loader2, X, Film, AlertTriangle, Sparkles, MonitorPlay, Zap, BarChart2 } from 'lucide-react';
+import { estimateExportBytes, formatEstimatedSize } from '../utils/studioTimeline';
+import {
+  Download,
+  CheckCircle,
+  Loader2,
+  X,
+  Film,
+  AlertTriangle,
+  Smartphone,
+  Monitor,
+  Sparkles,
+  SlidersHorizontal,
+  ChevronDown,
+  BarChart2,
+} from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface ExportModalProps {
   status: ExportStatus;
   exportConfig: ExportConfig;
+  durationSec?: number;
+  isClippedRange?: boolean;
   onConfigChange: (newConfig: ExportConfig) => void;
   onStartExport: () => void;
   onClose: () => void;
 }
 
+interface PlatformPreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  aspectRatio?: AspectRatio;
+  quality: ResolutionQuality;
+  fps: 24 | 30 | 60;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const PLATFORM_PRESETS: PlatformPreset[] = [
+  {
+    id: 'reels-1080',
+    title: 'Reels / Shorts / TikTok',
+    subtitle: '1080p • 30 FPS • Fast & sharp',
+    aspectRatio: '9:16',
+    quality: '1080p',
+    fps: 30,
+    icon: Smartphone,
+  },
+  {
+    id: 'youtube-1080',
+    title: 'YouTube Full HD',
+    subtitle: '1080p • 30 FPS • Balanced size',
+    aspectRatio: '16:9',
+    quality: '1080p',
+    fps: 30,
+    icon: Monitor,
+  },
+  {
+    id: 'youtube-4k',
+    title: 'YouTube 4K Ultra HD',
+    subtitle: '2160p • 30 FPS • Maximum detail',
+    aspectRatio: '16:9',
+    quality: '2160p',
+    fps: 30,
+    icon: Sparkles,
+  },
+];
+
 export const ExportModal: React.FC<ExportModalProps> = ({
   status,
   exportConfig,
+  durationSec = 24,
+  isClippedRange = false,
   onConfigChange,
   onStartExport,
   onClose,
@@ -22,246 +80,335 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     if (status.stage === 'completed') {
       confetti({
-        particleCount: 100,
-        spread: 80,
-        origin: { y: 0.6 },
+        particleCount: 80,
+        spread: 70,
+        origin: { y: 0.65 },
       });
     }
   }, [status.stage]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !status.isExporting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [status.isExporting, onClose]);
+
   const targetQualityConfig = QUALITY_CONFIGS[exportConfig.quality];
   const targetDims = targetQualityConfig.getDimensions(exportConfig.aspectRatio);
-  const activeBitrateMbps = (exportConfig.customBitrate || targetQualityConfig.bitrate) / 1_000_000;
+  const effectiveBitrate = exportConfig.customBitrate || targetQualityConfig.bitrate;
+  const activeBitrateMbps = effectiveBitrate / 1_000_000;
+  const estBytes = estimateExportBytes(
+    Math.min(effectiveBitrate, exportConfig.quality === '2160p' ? 24_000_000 : 12_000_000),
+    durationSec,
+    192_000
+  );
+  const estSizeLabel = formatEstimatedSize(estBytes);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !status.isExporting) {
+          onClose();
+        }
+      }}
     >
-      <div className="md-surface-container-high w-full max-w-lg p-8 relative space-y-6 text-center max-h-[90vh] overflow-y-auto shadow-[var(--md-sys-elevation-4)]">
+      <div className="md-surface-container-high w-full max-w-lg p-6 relative space-y-5 max-h-[90vh] overflow-y-auto shadow-[var(--md-sys-elevation-5)]">
         {/* Close Button */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close modal"
-          className="md-button-tonal !p-2 !rounded-full absolute top-4 right-4 text-[var(--md-sys-color-on-surface-variant)]"
-        >
-          <X className="w-5 h-5" aria-hidden="true" />
-        </button>
+        {!status.isExporting && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close export dialog"
+            className="p-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] absolute top-4 right-4 cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
 
-        {/* Modal Header */}
-        <div className="flex flex-col items-center gap-2">
-          {status.stage === 'completed' ? (
-            <div className="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center ring-8 ring-emerald-500/10">
-              <CheckCircle className="w-6 h-6" aria-hidden="true" />
-            </div>
-          ) : status.stage === 'error' ? (
-            <div className="w-12 h-12 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center ring-8 ring-rose-500/10">
-              <AlertTriangle className="w-6 h-6" aria-hidden="true" />
-            </div>
-          ) : (
-            <div className="w-12 h-12 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center ring-8 ring-purple-500/10 glow-purple">
-              <Film className="w-6 h-6" aria-hidden="true" />
-            </div>
-          )}
+        {/* Header */}
+        <div className="flex items-start gap-3.5 pr-8">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              status.stage === 'completed'
+                ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)]'
+                : status.stage === 'error'
+                ? 'bg-rose-950/60 text-rose-300'
+                : 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)]'
+            }`}
+          >
+            {status.stage === 'completed' ? (
+              <CheckCircle className="w-5 h-5" aria-hidden="true" />
+            ) : status.stage === 'error' ? (
+              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+            ) : (
+              <Film className="w-5 h-5" aria-hidden="true" />
+            )}
+          </div>
 
-          <h2 id="export-modal-title" className="text-xl font-extrabold text-white text-balance">
-            {status.stage === 'completed'
-              ? 'Your Video is Ready!'
-              : status.stage === 'error'
-              ? 'Export Failed'
-              : status.stage === 'muxing' || status.progress >= 99
-              ? 'Finalizing MP4 Video Container…'
-              : status.isExporting
-              ? 'Rendering MP4 Video…'
-              : 'Export Video Options'}
-          </h2>
-          <p className="text-sm text-zinc-400 max-w-sm mx-auto">
-            {status.stage === 'completed'
-              ? `Encoded locally in ${status.resolutionText} at ${status.fps} FPS via WebCodecs API.`
-              : status.stage === 'error'
-              ? status.errorMessage || 'An error occurred during encoding.'
-              : status.stage === 'muxing' || status.progress >= 99
-              ? 'All frames rendered. Now assembling MP4 headers and flushing audio/video tracks (~5–10s).'
-              : status.isExporting
-              ? 'Deterministic frame-by-frame rendering in progress…'
-              : 'Select resolution quality, bitrate fine-tuning, and frame rate before exporting.'}
-          </p>
+          <div>
+            <h2 id="export-modal-title" className="text-base font-bold text-[var(--md-sys-color-on-surface)] m-0">
+              {status.stage === 'completed'
+                ? 'Your Video is Ready'
+                : status.stage === 'error'
+                ? 'Export Failed'
+                : status.stage === 'muxing' || status.progress >= 99
+                ? 'Finalizing MP4 File…'
+                : status.isExporting
+                ? 'Exporting Video Locally…'
+                : 'Export MP4 Video'}
+            </h2>
+            <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1 m-0">
+              {status.stage === 'completed'
+                ? `Rendered locally in ${status.resolutionText} at ${status.fps} FPS.`
+                : status.stage === 'error'
+                ? status.errorMessage || 'An error occurred during encoding.'
+                : status.isExporting
+                ? 'Encoded privately in your browser via WebCodecs — no uploads.'
+                : 'Pick a platform preset below, or expand Advanced Encoding for custom specs.'}
+            </p>
+          </div>
         </div>
 
-        {/* Export Configuration Form (when idle/not exporting) */}
+        {/* IDLE CONFIGURATION FORM */}
         {status.stage === 'idle' && !status.isExporting && (
-          <div className="space-y-4 text-left border-t border-b border-white/10 py-4">
-            {/* Resolution Quality Selector */}
-            <div>
-              <label className="block text-sm font-semibold text-[var(--md-sys-color-primary)] mb-3 flex items-center gap-1.5">
-                <MonitorPlay className="w-4 h-4" aria-hidden="true" />
-                <span>Video Resolution & Quality</span>
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                {(['720p', '1080p', '1440p', '2160p'] as ResolutionQuality[]).map((q) => {
-                  const cfg = QUALITY_CONFIGS[q];
-                  const dims = cfg.getDimensions(exportConfig.aspectRatio);
-                  const isSelected = exportConfig.quality === q;
+          <div className="space-y-4">
+            {/* 1. Easy Platform Presets */}
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)]">
+                Quick Platform Presets
+              </span>
+              <div className="grid grid-cols-1 gap-2">
+                {PLATFORM_PRESETS.map((preset) => {
+                  const Icon = preset.icon;
+                  const isActive =
+                    exportConfig.quality === preset.quality &&
+                    exportConfig.fps === preset.fps &&
+                    (!preset.aspectRatio || exportConfig.aspectRatio === preset.aspectRatio);
+                  const dims = QUALITY_CONFIGS[preset.quality].getDimensions(
+                    preset.aspectRatio || exportConfig.aspectRatio
+                  );
                   return (
                     <button
-                      key={q}
+                      key={preset.id}
                       type="button"
-                      onClick={() => onConfigChange({ ...exportConfig, quality: q, customBitrate: undefined })}
-                      aria-pressed={isSelected}
-                      className={`p-3 rounded-2xl border text-left transition-colors focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none ${
-                        isSelected
-                          ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)] font-bold shadow-[var(--md-sys-elevation-2)]'
-                          : 'bg-[var(--md-sys-color-surface-container)] border-transparent text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)]'
+                      onClick={() =>
+                        onConfigChange({
+                          ...exportConfig,
+                          aspectRatio: preset.aspectRatio || exportConfig.aspectRatio,
+                          quality: preset.quality,
+                          fps: preset.fps,
+                          customBitrate: undefined,
+                        })
+                      }
+                      aria-pressed={isActive}
+                      className={`p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                          : 'bg-[var(--md-sys-color-surface-container)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] hover:border-[var(--md-sys-color-outline)]'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-sm">{cfg.label}</span>
-                        <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isSelected ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'bg-[var(--md-sys-color-surface-variant)] text-[var(--md-sys-color-on-surface-variant)]'}`}>
-                          {cfg.badge}
-                        </span>
+                      <div className="flex items-center gap-2.5">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <div>
+                          <div className="text-xs font-semibold">{preset.title}</div>
+                          <div className="text-[11px] opacity-75">{preset.subtitle}</div>
+                        </div>
                       </div>
-                      <div className={`text-[11px] font-mono tabular-nums mt-1 ${isSelected ? 'text-[var(--md-sys-color-on-primary-container)] opacity-80' : 'text-[var(--md-sys-color-on-surface-variant)]'}`}>
-                        {dims.width} × {dims.height} px
-                      </div>
+                      <span className="text-[11px] font-mono tabular-nums opacity-85 shrink-0">
+                        {dims.width}×{dims.height}
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Custom Bitrate Slider (Up to 50 Mbps) */}
-            <div>
-              <div className="flex justify-between text-xs text-purple-300 mb-1 font-semibold">
-                <label htmlFor="custom-bitrate-slider" className="flex items-center gap-1.5">
-                  <Zap className="w-4 h-4 text-amber-400" aria-hidden="true" />
-                  <span>Bitrate & Quality Fine-Tuner</span>
-                </label>
-                <span className="tabular-nums font-mono">{activeBitrateMbps.toFixed(1)} Mbps</span>
+            {/* Output Summary Strip */}
+            <div className="rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-[var(--md-sys-color-on-surface-variant)]">
+                Output:{' '}
+                <strong className="text-[var(--md-sys-color-on-surface)] font-mono tabular-nums">
+                  {targetDims.width}×{targetDims.height}
+                </strong>{' '}
+                ·{' '}
+                <span className="font-mono tabular-nums">{exportConfig.fps} FPS</span>
+                {' · '}
+                <span className="font-mono tabular-nums">
+                  {durationSec.toFixed(1)}s{isClippedRange ? ' (Clipped)' : ''}
+                </span>
               </div>
-              <input
-                id="custom-bitrate-slider"
-                type="range"
-                min={4_000_000}
-                max={50_000_000}
-                step={1_000_000}
-                value={exportConfig.customBitrate || targetQualityConfig.bitrate}
-                onChange={(e) => onConfigChange({ ...exportConfig, customBitrate: Number(e.target.value) })}
-                className="w-full accent-purple-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer focus-visible:ring-2 focus-visible:ring-purple-500"
-              />
+              {estSizeLabel && (
+                <span className="text-[11px] font-mono tabular-nums text-[var(--md-sys-color-primary)] font-semibold">
+                  Est. {estSizeLabel}
+                </span>
+              )}
             </div>
 
-            {/* Frame Rate (FPS) Selector */}
-            <div>
-              <label className="block text-sm font-semibold text-[var(--md-sys-color-primary)] mb-3 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
-                <span>Frame Rate (FPS)</span>
-              </label>
-              <div className="flex gap-3">
-                {([24, 30, 60] as (24 | 30 | 60)[]).map((fpsVal) => (
-                  <button
-                    key={fpsVal}
-                    type="button"
-                    onClick={() => onConfigChange({ ...exportConfig, fps: fpsVal })}
-                    aria-pressed={exportConfig.fps === fpsVal}
-                    className={`flex-1 py-2.5 rounded-2xl border text-sm transition-colors focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none ${
-                      exportConfig.fps === fpsVal
-                        ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)] font-bold shadow-[var(--md-sys-elevation-2)]'
-                        : 'bg-[var(--md-sys-color-surface-container)] border-transparent text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)]'
-                    }`}
-                  >
-                    {fpsVal} FPS <span className={`text-[10px] block ${exportConfig.fps === fpsVal ? 'opacity-80' : 'text-[var(--md-sys-color-on-surface-variant)]'}`}>{fpsVal === 60 ? '(Ultra Smooth)' : fpsVal === 24 ? '(Cinematic)' : '(Standard)'}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            {/* 2. Explore Deep: Advanced Encoding Settings */}
+            <details className="rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)] overflow-hidden group">
+              <summary className="px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[var(--md-sys-color-on-surface)] cursor-pointer hover:bg-[var(--md-sys-color-surface-container-highest)]/50 transition">
+                <span className="inline-flex items-center gap-2">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                  <span>Advanced Encoding (Resolution, FPS & Bitrate)</span>
+                </span>
+                <ChevronDown className="w-4 h-4 text-[var(--md-sys-color-on-surface-variant)] transition-transform group-open:rotate-180" aria-hidden="true" />
+              </summary>
 
-            {/* Summary Badge */}
-            <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-500/20 flex items-center justify-between text-sm font-mono">
-              <span className="text-zinc-400">Target Render Output:</span>
-              <span className="text-purple-300 font-bold tabular-nums">
-                {targetDims.width} × {targetDims.height} @ {exportConfig.fps} FPS ({activeBitrateMbps.toFixed(1)} Mbps)
-              </span>
-            </div>
+              <div className="px-3.5 pb-3.5 pt-2.5 space-y-3.5 border-t border-[var(--md-sys-color-outline-variant)]">
+                {/* Resolution */}
+                <div>
+                  <span className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-1.5">
+                    Resolution
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['720p', '1080p', '1440p', '2160p'] as ResolutionQuality[]).map((q) => {
+                      const active = exportConfig.quality === q;
+                      return (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => onConfigChange({ ...exportConfig, quality: q, customBitrate: undefined })}
+                          className={`py-1.5 rounded-lg text-xs font-mono border cursor-pointer ${
+                            active
+                              ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                              : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
+                          }`}
+                        >
+                          {q === '2160p' ? '4K' : q}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Frame Rate */}
+                <div>
+                  <span className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-1.5">
+                    Frame Rate
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([24, 30, 60] as (24 | 30 | 60)[]).map((fpsVal) => (
+                      <button
+                        key={fpsVal}
+                        type="button"
+                        onClick={() => onConfigChange({ ...exportConfig, fps: fpsVal })}
+                        className={`py-1.5 rounded-lg text-xs font-mono border cursor-pointer ${
+                          exportConfig.fps === fpsVal
+                            ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                            : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
+                        }`}
+                      >
+                        {fpsVal} FPS
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Bitrate */}
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <label htmlFor="custom-bitrate-slider" className="text-[var(--md-sys-color-on-surface-variant)]">
+                      Target Bitrate
+                    </label>
+                    <span className="font-mono tabular-nums text-[var(--md-sys-color-primary)]">
+                      {activeBitrateMbps.toFixed(1)} Mbps
+                    </span>
+                  </div>
+                  <input
+                    id="custom-bitrate-slider"
+                    type="range"
+                    min={4_000_000}
+                    max={50_000_000}
+                    step={1_000_000}
+                    value={effectiveBitrate}
+                    onChange={(e) => onConfigChange({ ...exportConfig, customBitrate: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+            </details>
           </div>
         )}
 
-        {/* Benchmark & Completion Stats */}
+        {/* COMPLETION STATS */}
         {status.stage === 'completed' && (
-          <div className="p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/30 text-sm font-mono space-y-1 text-left tabular-nums">
-            <div className="flex items-center gap-1.5 font-bold text-emerald-300 mb-1">
-              <BarChart2 className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-              <span>Export Benchmark Performance</span>
+          <div className="rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-primary)]/40 p-3.5 text-xs font-mono space-y-1.5 tabular-nums">
+            <div className="flex items-center gap-1.5 font-sans font-semibold text-[var(--md-sys-color-primary)]">
+              <BarChart2 className="w-4 h-4" aria-hidden="true" />
+              <span>Export Complete</span>
             </div>
             {status.renderTimeSec && (
-              <div className="flex justify-between text-zinc-300">
-                <span>Wall-Clock Render Time:</span>
-                <span className="text-emerald-400 font-bold">{status.renderTimeSec.toFixed(2)} sec</span>
+              <div className="flex justify-between text-[var(--md-sys-color-on-surface-variant)]">
+                <span>Render Time</span>
+                <span className="text-[var(--md-sys-color-on-surface)] font-semibold">{status.renderTimeSec.toFixed(2)}s</span>
               </div>
             )}
             {status.fileSizeBytes && (
-              <div className="flex justify-between text-zinc-300">
-                <span>Encoded MP4 File Size:</span>
-                <span className="text-emerald-400 font-bold">{(status.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB</span>
+              <div className="flex justify-between text-[var(--md-sys-color-on-surface-variant)]">
+                <span>File Size</span>
+                <span className="text-[var(--md-sys-color-on-surface)] font-semibold">
+                  {(status.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
+                </span>
               </div>
             )}
           </div>
         )}
 
-        {/* Render Progress Bar */}
+        {/* RENDER PROGRESS */}
         {status.isExporting && status.stage !== 'completed' && status.stage !== 'error' && (
-          <div className="space-y-3" aria-live="polite">
-            <div className="flex justify-between text-sm text-zinc-400 font-mono tabular-nums">
-              <span>Rendering: {status.resolutionText}</span>
-              <span>{Math.round(status.progress)}%</span>
+          <div className="space-y-2.5" aria-live="polite">
+            <div className="flex justify-between text-xs font-mono tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+              <span>{status.resolutionText}</span>
+              <span className="text-[var(--md-sys-color-primary)] font-semibold">{Math.round(status.progress)}%</span>
             </div>
-            <div className="w-full bg-zinc-800 h-3 rounded-full overflow-hidden p-0.5 border border-white/5">
+            <div className="w-full h-2.5 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] overflow-hidden">
               <div
-                className="bg-gradient-to-r from-purple-500 via-pink-500 to-amber-500 h-full rounded-full transition-transform duration-300 shadow-lg glow-purple"
+                className="h-full bg-[var(--md-sys-color-primary)] transition-all duration-200"
                 style={{ width: `${status.progress}%` }}
               />
             </div>
-            <div className="flex justify-between text-[11px] text-zinc-500 font-mono tabular-nums">
+            <div className="flex justify-between text-[11px] font-mono tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
               <span>Frame {status.currentFrame} / {status.totalFrames}</span>
               <span>{status.fps} FPS</span>
             </div>
           </div>
         )}
 
-        {/* Action Buttons */}
-        <div className="pt-2">
+        {/* PRIMARY ACTION FOOTER */}
+        <div className="pt-1">
           {status.stage === 'idle' && !status.isExporting ? (
             <button
               type="button"
               onClick={onStartExport}
-              className="w-full py-3.5 px-6 rounded-xl bg-gradient-to-r from-purple-600 via-pink-600 to-amber-500 text-white font-extrabold text-sm shadow-xl hover:opacity-95 flex items-center justify-center gap-2 glow-purple transition-opacity transform hover:-translate-y-0.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:outline-none"
+              className="md-button-filled w-full !py-3 flex items-center justify-center gap-2 text-sm"
             >
               <Film className="w-4 h-4" aria-hidden="true" />
-              <span>Start Render ({targetQualityConfig.badge} MP4)</span>
+              <span>Export {targetQualityConfig.badge} MP4</span>
             </button>
           ) : status.stage === 'completed' && status.downloadUrl ? (
             <a
               href={status.downloadUrl}
-              download={`lyrical_video_${exportConfig.quality}_${exportConfig.aspectRatio.replace(':', 'x')}.mp4`}
-              className="w-full py-3.5 px-6 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 text-white font-extrabold text-sm shadow-xl hover:from-emerald-500 hover:to-teal-400 flex items-center justify-center gap-2 transition-colors transform hover:-translate-y-0.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none"
+              download={`omlila_video_${exportConfig.quality}_${exportConfig.aspectRatio.replace(':', 'x')}.mp4`}
+              className="md-button-filled w-full !py-3 flex items-center justify-center gap-2 text-sm no-underline"
             >
-              <Download className="w-5 h-5" aria-hidden="true" />
-              <span>Download {exportConfig.quality} MP4 Video</span>
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Download MP4 Video</span>
             </a>
           ) : status.stage === 'error' ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className="md-button-tonal w-full py-3.5 flex justify-center text-sm font-bold"
-            >
+            <button type="button" onClick={onClose} className="md-button-tonal w-full !py-2.5">
               Close
             </button>
           ) : (
-            <div className="flex items-center justify-center gap-2 text-xs text-purple-300 font-medium py-2" aria-live="polite">
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              <span>Encoding frames locally via WebCodecs…</span>
+            <div className="flex items-center justify-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)] py-1.5" aria-live="polite">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+              <span>Rendering locally via WebCodecs…</span>
             </div>
           )}
         </div>

@@ -1,7 +1,15 @@
-import React, { useState } from 'react';
-import type { AspectRatio, LyricLine, MediaSequenceItem, ResolutionQuality, StyleConfig, VisualThemePreset } from '../types';
+import React, { useEffect, useState } from 'react';
+import type {
+  AspectRatio,
+  LyricLine,
+  MediaSequenceItem,
+  ResolutionQuality,
+  StyleConfig,
+  VisualThemePreset,
+} from '../types';
 import { THEME_PRESETS } from '../data/themePresets';
 import { parseLyricCues, autoSpreadLyricTimings, unescapeRtf } from '../utils/lrcParser';
+import { autoFitMediaToDuration, groupLyricsIntoReelCaptions } from '../utils/studioTimeline';
 import {
   Wand2,
   Upload,
@@ -13,14 +21,14 @@ import {
   Play,
   Monitor,
   Smartphone,
-  Zap,
-  Heart,
+  Film,
 } from 'lucide-react';
 
 interface AutoVideoWizardModalProps {
   onClose: () => void;
   onApplyAutoVideo: (config: {
     audioUrl: string;
+    audioName?: string;
     lyrics: LyricLine[];
     lrcRawText: string;
     mediaItems: MediaSequenceItem[];
@@ -32,26 +40,78 @@ interface AutoVideoWizardModalProps {
   currentAudioDuration: number;
 }
 
+type CreatorRecipe = 'youtube-lyric' | 'reels-hook' | 'pure-montage';
+
+const RECIPES: {
+  id: CreatorRecipe;
+  title: string;
+  desc: string;
+  ratio: AspectRatio;
+  theme: VisualThemePreset;
+  quality: ResolutionQuality;
+  showLyrics: boolean;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  {
+    id: 'reels-hook',
+    title: 'Reels / Shorts Hook',
+    desc: '9:16 vertical • punchy captions • smooth fades',
+    ratio: '9:16',
+    theme: 'karaoke-pro',
+    quality: '1080p',
+    showLyrics: true,
+    icon: Smartphone,
+  },
+  {
+    id: 'youtube-lyric',
+    title: 'YouTube Music Video',
+    desc: '16:9 widescreen • cinema subtitles • 4K ready',
+    ratio: '16:9',
+    theme: 'clean-subtitle',
+    quality: '2160p',
+    showLyrics: true,
+    icon: Monitor,
+  },
+  {
+    id: 'pure-montage',
+    title: 'Clean Clip Montage',
+    desc: 'No lyrics • music + clips + intro/outro fades',
+    ratio: '16:9',
+    theme: 'clean-subtitle',
+    quality: '1080p',
+    showLyrics: false,
+    icon: Film,
+  },
+];
+
 export const AutoVideoWizardModal: React.FC<AutoVideoWizardModalProps> = ({
   onClose,
   onApplyAutoVideo,
   currentAudioDuration,
 }) => {
+  const [recipe, setRecipe] = useState<CreatorRecipe>('reels-hook');
   const [audioUrl, setAudioUrl] = useState<string>('');
-  const [audioFileName, setAudioFileName] = useState<string>('No Audio Selected');
+  const [audioFileName, setAudioFileName] = useState<string>('Keep current studio audio');
+  const [introTitle, setIntroTitle] = useState<string>('');
+  const [outroHandle, setOutroHandle] = useState<string>('');
   const [rawLyricsText, setRawLyricsText] = useState<string>('');
+  const [enableCinemaFades, setEnableCinemaFades] = useState<boolean>(true);
+  const [uploadedMedia, setUploadedMedia] = useState<MediaSequenceItem[]>([]);
 
-  const [selectedTheme, setSelectedTheme] = useState<VisualThemePreset>('mother-love');
-  const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
-  const [quality, setQuality] = useState<ResolutionQuality>('2160p');
+  const selectedRecipeDef = RECIPES.find((r) => r.id === recipe) || RECIPES[0];
 
-  const [uploadedImages, setUploadedImages] = useState<MediaSequenceItem[]>([]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const handleAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const url = URL.createObjectURL(file);
-      setAudioUrl(url);
+      setAudioUrl(URL.createObjectURL(file));
       setAudioFileName(file.name);
     }
   };
@@ -62,368 +122,335 @@ export const AutoVideoWizardModal: React.FC<AutoVideoWizardModalProps> = ({
       const reader = new FileReader();
       reader.onload = (event) => {
         const text = event.target?.result as string;
-        if (text) {
-          const cleaned = unescapeRtf(text);
-          setRawLyricsText(cleaned);
-        }
+        if (text) setRawLyricsText(unescapeRtf(text));
       };
       reader.readAsText(file);
     }
   };
 
-  const handleImagesUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMediaUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (files && files.length > 0) {
       const newItems: MediaSequenceItem[] = Array.from(files).map((file, idx) => ({
-        id: `wizard_img_${Date.now()}_${idx}`,
+        id: `wizard_media_${Date.now()}_${idx}`,
         name: file.name,
         type: file.type.startsWith('video/') ? 'video' : 'image',
         url: URL.createObjectURL(file),
-        durationSec: 10.0,
+        durationSec: 6.0,
       }));
-      setUploadedImages((prev) => [...prev, ...newItems]);
+      setUploadedMedia((prev) => [...prev, ...newItems]);
     }
   };
 
-  const handleLoadDemoPreset = () => {
-    setAudioUrl('');
-    setAudioFileName('No Audio Selected (Demo)');
-    setRawLyricsText(`[00:00.00] [Intro - Cinematic Swell]
-[00:04.00] The journey begins here
-[00:08.00] Colors painting the sky
-[00:12.00] Shadows slowly fade away
-[00:16.00] Embrace the morning light
-[00:20.00] [Outro - Fade]`);
-    setSelectedTheme('cinematic');
-    setQuality('2160p');
-    setAspectRatio('16:9');
-    setUploadedImages([
+  const handleLoadSample = () => {
+    const baseUrl = (import.meta.env.BASE_URL || './').endsWith('/')
+      ? import.meta.env.BASE_URL || './'
+      : `${import.meta.env.BASE_URL}/`;
+    setIntroTitle('Golden Horizon');
+    setOutroHandle('@omlila • Subscribe');
+    setRawLyricsText(`[00:03.00] The journey begins right here
+[00:07.00] Colors painting across the sky
+[00:11.00] Shadows slowly fade away
+[00:15.00] Embrace the morning light`);
+    setUploadedMedia([
       {
-        id: 'demo_img_1',
-        name: 'Cinematic Landscape 1',
+        id: 'demo_wiz_1',
+        name: 'Golden Horizon',
         type: 'image',
-        url: 'https://images.unsplash.com/photo-1447958272669-9c5ce24c8bf2?w=600&auto=format&fit=crop&q=80',
-        durationSec: 10.0,
+        url: `${baseUrl}mother_golden.jpg`,
+        durationSec: 8,
       },
       {
-        id: 'demo_img_2',
-        name: 'Cinematic Landscape 2',
+        id: 'demo_wiz_2',
+        name: 'Mystic Night',
         type: 'image',
-        url: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=600&auto=format&fit=crop&q=80',
-        durationSec: 10.0,
-      }
+        url: `${baseUrl}mother_night.jpg`,
+        durationSec: 8,
+      },
+      {
+        id: 'demo_wiz_3',
+        name: 'Blossom Light',
+        type: 'image',
+        url: `${baseUrl}mother_flowers.jpg`,
+        durationSec: 8,
+      },
     ]);
   };
 
-  const handleGenerate = (autoExport: boolean = false) => {
-    const themeDef = THEME_PRESETS.find((t) => t.id === selectedTheme) || THEME_PRESETS[0];
+  const handleBuildProject = (autoExport: boolean = false) => {
+    const themeDef = THEME_PRESETS.find((t) => t.id === selectedRecipeDef.theme) || THEME_PRESETS[0];
+    const targetDuration = currentAudioDuration > 0 ? currentAudioDuration : 24;
 
-    // Parse lyrics
     let parsedLyrics = parseLyricCues(rawLyricsText);
-
-    // If lyrics are not timestamped (e.g. plain text or RTF), auto-spread them evenly across song duration
-    const hasTimestamps = /\[\d{2}:\d{2}/.test(rawLyricsText);
+    const hasTimestamps = /\[\d{2}:\d{2}/.test(rawLyricsText) || /-->/.test(rawLyricsText);
     if (!hasTimestamps && parsedLyrics.length > 0) {
-      const estimatedAudioLength = currentAudioDuration || 218.2;
-      parsedLyrics = autoSpreadLyricTimings(parsedLyrics, estimatedAudioLength, 10);
+      const startPad = introTitle.trim() ? 3.2 : 0.5;
+      const endPad = outroHandle.trim() ? 3.5 : 0.5;
+      parsedLyrics = autoSpreadLyricTimings(parsedLyrics, Math.max(startPad + 3, targetDuration - endPad), startPad);
+    }
+    if (recipe === 'reels-hook' && parsedLyrics.length > 0) {
+      parsedLyrics = groupLyricsIntoReelCaptions(parsedLyrics, 4);
     }
 
-    // Auto calculate image clip durations so they evenly span the total audio length
-    const totalAudioSec = currentAudioDuration || 218.2;
-    const finalMediaItems = [...uploadedImages];
-    if (finalMediaItems.length > 0) {
-      const perImageDuration = totalAudioSec / finalMediaItems.length;
-      finalMediaItems.forEach((item) => {
-        item.durationSec = Math.round(perImageDuration * 10) / 10;
-      });
-    }
+    const fittedMedia =
+      uploadedMedia.length > 0 ? autoFitMediaToDuration(uploadedMedia, targetDuration) : [];
 
     const mergedStyle: StyleConfig = {
-      showLyrics: themeDef.style.showLyrics ?? true,
-      textPosition: themeDef.style.textPosition || { preset: 'center', offsetYPercent: 50, offsetXPercent: 50, scale: 1.1 },
-      backgroundTransform: themeDef.style.backgroundTransform || { scale: 1.0, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' },
-      themePreset: selectedTheme,
-      fontFamily: selectedTheme === 'mother-love' ? 'Noto Sans Devanagari' : (themeDef.style.fontFamily || 'Inter'),
-      fontSize: 56,
-      fontWeight: 'bold',
-      fontStyle: 'normal',
-      textColor: '#fff7ed',
-      activeTextColor: '#fbbf24',
-      glowColor: '#f59e0b',
-      glowIntensity: 35,
-      strokeColor: '#1c1917',
-      strokeWidth: 6,
+      fontFamily: themeDef.style.fontFamily || 'Noto Sans Devanagari',
+      fontSize: recipe === 'reels-hook' ? 48 : themeDef.style.fontSize || 42,
+      fontWeight: themeDef.style.fontWeight || 'bold',
+      fontStyle: themeDef.style.fontStyle || 'normal',
+      textColor: themeDef.style.textColor || '#ffffff',
+      activeTextColor: themeDef.style.activeTextColor || '#fbbf24',
+      glowColor: themeDef.style.glowColor || 'transparent',
+      glowIntensity: themeDef.style.glowIntensity ?? 0,
+      strokeColor: themeDef.style.strokeColor || 'rgba(0,0,0,0.9)',
+      strokeWidth: themeDef.style.strokeWidth ?? 4,
       textAlign: 'center',
-      animationType: 'karaoke',
-      motionCurve: 'cinematic-cubic',
+      animationType: themeDef.style.animationType || 'clean-subtitle',
       backgroundType: 'image',
-      backgroundColor: themeDef.style.backgroundColor || '#051c14',
-      backgroundGradient: themeDef.style.backgroundGradient || 'linear-gradient(135deg, #051c14, #064e3b, #022c22)',
-      backgroundImageUrl: finalMediaItems[0]?.url || '/mother_golden.jpg',
+      backgroundColor: '#0c0e12',
+      backgroundGradient: 'linear-gradient(135deg, #0c0e12, #151921)',
       backgroundBlur: 0,
-      backgroundDarken: 0.3,
-      linesToShow: 3,
-      highlightActiveWord: true,
-      enableParticles: true,
-      enableVignette: true,
+      backgroundDarken: 0.2,
+      linesToShow: recipe === 'reels-hook' ? 1 : themeDef.style.linesToShow || 2,
+      highlightActiveWord: themeDef.style.highlightActiveWord ?? false,
+      enableParticles: false,
       enableScanlines: false,
       enableHalftone: false,
       enableLetterbox: false,
-      enableAudioSpectrum: true,
+      enableVignette: false,
       enableKenBurns: true,
+      enableScrimOverlay: selectedRecipeDef.showLyrics,
+      enableProgressBar: recipe === 'reels-hook',
+      ...themeDef.style,
+      showLyrics: selectedRecipeDef.showLyrics,
+      textMode: selectedRecipeDef.showLyrics
+        ? recipe === 'reels-hook'
+          ? 'subtitles'
+          : 'lyrics'
+        : 'off',
+      textPosition:
+        recipe === 'reels-hook'
+          ? { preset: 'center', offsetYPercent: 58, offsetXPercent: 50, scale: 1.0 }
+          : themeDef.style.textPosition || { preset: 'bottom', offsetYPercent: 82, offsetXPercent: 50, scale: 1.0 },
+      videoFadeInSec: enableCinemaFades ? 1 : 0,
+      videoFadeOutSec: enableCinemaFades ? 1.5 : 0,
+      audioFadeInSec: enableCinemaFades ? 1 : 0,
+      audioFadeOutSec: enableCinemaFades ? 1.5 : 0,
+      introCard: introTitle.trim()
+        ? {
+            enabled: true,
+            title: introTitle.trim(),
+            subtitle: '',
+            durationSec: 3.0,
+            style: recipe === 'reels-hook' ? 'reels-bold' : 'cinema-gold',
+            backgroundMode: 'over-video',
+          }
+        : undefined,
+      outroCard: outroHandle.trim()
+        ? {
+            enabled: true,
+            title: 'Thanks for Watching',
+            subtitle: outroHandle.trim(),
+            durationSec: 3.5,
+            style: 'subscribe-cta',
+            backgroundMode: 'dark-backdrop',
+          }
+        : undefined,
     };
 
     onApplyAutoVideo({
       audioUrl,
+      audioName: audioUrl ? audioFileName : undefined,
       lyrics: parsedLyrics,
       lrcRawText: rawLyricsText,
-      mediaItems: finalMediaItems,
+      mediaItems: fittedMedia,
       styleConfig: mergedStyle,
-      aspectRatio,
-      quality,
+      aspectRatio: selectedRecipeDef.ratio,
+      quality: selectedRecipeDef.quality,
       autoTriggerExport: autoExport,
     });
-
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-      <div className="md-surface-container-high max-w-4xl w-full p-8 shadow-[var(--md-sys-elevation-4)] space-y-6 relative my-8">
-        {/* Close Button */}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quickstart-title"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="md-surface-container-high max-w-2xl w-full p-5 sm:p-6 space-y-5 relative my-2 sm:my-6 max-h-[94vh] overflow-y-auto shadow-[var(--md-sys-elevation-5)]">
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close Auto Video Wizard"
-          className="absolute top-5 right-5 p-2 rounded-full text-[var(--md-sys-color-on-surface-variant)] md-button-tonal !px-2 cursor-pointer"
+          aria-label="Close Quick Start"
+          className="absolute top-4 right-4 p-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer"
         >
-          <X className="w-5 h-5" aria-hidden="true" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
 
-        {/* Modal Header */}
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 via-teal-500 to-amber-500 flex items-center justify-center shadow-lg glow-emerald shrink-0">
-            <Wand2 className="w-6 h-6 text-white animate-pulse" aria-hidden="true" />
+        {/* Header */}
+        <div className="flex items-start gap-3 pr-8">
+          <div className="w-10 h-10 rounded-xl bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0">
+            <Wand2 className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl md:text-2xl font-black bg-gradient-to-r from-white via-amber-200 to-emerald-400 bg-clip-text text-transparent">
-                Auto Lyrical Video Generator
-              </h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                1-Click Studio
-              </span>
-            </div>
-            <p className="text-sm text-zinc-400 mt-1">
-              Provide Audio, Lyrics (LRC/RTF/TXT), & Images to auto-create a production-grade 4K YouTube video with Ken Burns motion & Devanagari lyrics.
+            <h2 id="quickstart-title" className="text-base font-bold text-[var(--md-sys-color-on-surface)] m-0">
+              Quick Start Builder
+            </h2>
+            <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5 m-0">
+              Pick a video goal, drop your clips and audio, and start editing with ready-made pacing and fades.
             </p>
           </div>
         </div>
 
-        {/* 1-Click Sample Preset Bar */}
-        <div className="p-6 rounded-2xl md-surface-container border border-[var(--md-sys-color-primary)] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Heart className="w-5 h-5 text-[var(--md-sys-color-primary)] shrink-0" aria-hidden="true" />
-            <div>
-              <div className="text-sm font-bold text-[var(--md-sys-color-on-surface)] flex items-center gap-1.5">
-                <span>Load Demo Assets</span>
-              </div>
-              <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                Instantly populate with sample lyrics and 4K background images to test the wizard!
-              </p>
-            </div>
+        {/* Step 1: Creator Recipe Cards */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
+              What are you creating?
+            </span>
+            <button
+              type="button"
+              onClick={handleLoadSample}
+              className="text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline cursor-pointer inline-flex items-center gap-1"
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Fill Sample Project</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleLoadDemoPreset}
-            aria-label="Load demo preset"
-            className="md-button-filled shrink-0 flex items-center gap-1.5"
-          >
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
-            <span>Load Demo</span>
-          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {RECIPES.map((r) => {
+              const Icon = r.icon;
+              const active = recipe === r.id;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setRecipe(r.id)}
+                  aria-pressed={active}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    active
+                      ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                      : 'bg-[var(--md-sys-color-surface-container)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] hover:border-[var(--md-sys-color-outline)]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 mb-1.5" />
+                  <div className="text-xs font-semibold">{r.title}</div>
+                  <div className="text-[11px] opacity-75 mt-0.5 leading-snug">{r.desc}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Form Inputs Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Audio Input */}
-          <div className="space-y-3 md-surface-container p-6">
-            <label htmlFor="wizard-audio-upload-input" className="text-sm font-bold text-[var(--md-sys-color-primary)] flex items-center justify-between cursor-pointer">
-              <span className="flex items-center gap-1.5">
-                <Music className="w-4 h-4 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
-                1. Audio Track (WAV, MP3, M4A)
-              </span>
+        {/* Step 2: Optional Intro, Outro, Audio, Clips */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="qs-intro" className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-1">
+              Intro Title (Optional)
             </label>
-            <div className="flex items-center gap-2">
-              <label htmlFor="wizard-audio-upload-input" className="flex-1 md-button-outlined cursor-pointer flex items-center gap-2 overflow-hidden">
-                <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">{audioFileName}</span>
-                <input
-                  id="wizard-audio-upload-input"
-                  type="file"
-                  accept="audio/*,.wav,.mp3,.aac,.flac,.m4a,.ogg"
-                  onChange={handleAudioUpload}
-                  className="hidden"
-                />
+            <input
+              id="qs-intro"
+              type="text"
+              value={introTitle}
+              onChange={(e) => setIntroTitle(e.target.value)}
+              placeholder="e.g. Summer in Nepal"
+              className="w-full rounded-lg bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] px-3 py-2 text-xs text-[var(--md-sys-color-on-surface)]"
+            />
+          </div>
+          <div>
+            <label htmlFor="qs-outro" className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-1">
+              Outro Channel / Dedication (Optional)
+            </label>
+            <input
+              id="qs-outro"
+              type="text"
+              value={outroHandle}
+              onChange={(e) => setOutroHandle(e.target.value)}
+              placeholder="e.g. @yourchannel • Subscribe"
+              className="w-full rounded-lg bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] px-3 py-2 text-xs text-[var(--md-sys-color-on-surface)]"
+            />
+          </div>
+
+          <label className="rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)] hover:border-[var(--md-sys-color-outline)] p-3 flex items-center gap-2.5 cursor-pointer">
+            <Music className="w-4 h-4 text-[var(--md-sys-color-primary)] shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">Audio Track</div>
+              <div className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] truncate">{audioFileName}</div>
+            </div>
+            <Upload className="w-3.5 h-3.5 text-[var(--md-sys-color-on-surface-variant)] shrink-0" aria-hidden="true" />
+            <input type="file" accept="audio/*" onChange={handleAudioUpload} className="hidden" />
+          </label>
+
+          <label className="rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)] hover:border-[var(--md-sys-color-outline)] p-3 flex items-center gap-2.5 cursor-pointer">
+            <ImageIcon className="w-4 h-4 text-[var(--md-sys-color-primary)] shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">Video Clips & Photos</div>
+              <div className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] truncate">
+                {uploadedMedia.length > 0 ? `${uploadedMedia.length} files ready` : 'Keep existing or upload new'}
+              </div>
+            </div>
+            <Upload className="w-3.5 h-3.5 text-[var(--md-sys-color-on-surface-variant)] shrink-0" aria-hidden="true" />
+            <input type="file" multiple accept="image/*,video/*" onChange={handleMediaUpload} className="hidden" />
+          </label>
+        </div>
+
+        {/* Optional Lyrics/Captions Paste */}
+        {selectedRecipeDef.showLyrics && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="qs-lyrics" className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] inline-flex items-center gap-1">
+                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Lyrics or Captions (Optional — plain text auto-times)</span>
+              </label>
+              <label className="text-[11px] text-[var(--md-sys-color-primary)] hover:underline cursor-pointer">
+                Upload .LRC/.SRT
+                <input type="file" accept=".lrc,.srt,.vtt,.txt,.rtf" onChange={handleLyricsFileUpload} className="hidden" />
               </label>
             </div>
+            <textarea
+              id="qs-lyrics"
+              rows={3}
+              value={rawLyricsText}
+              onChange={(e) => setRawLyricsText(e.target.value)}
+              placeholder="Leave blank to keep existing captions, or paste your lines here…"
+              className="w-full rounded-lg bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] p-2.5 text-xs text-[var(--md-sys-color-on-surface)] resize-none"
+            />
           </div>
+        )}
 
-          {/* Lyrics Input */}
-          <div className="space-y-3 md-surface-container p-6">
-            <label htmlFor="wizard-lyrics-upload-input" className="text-sm font-bold text-[var(--md-sys-color-tertiary)] flex items-center justify-between cursor-pointer">
-              <span className="flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-[var(--md-sys-color-tertiary)]" aria-hidden="true" />
-                2. Lyrics File (RTF, LRC, TXT)
-              </span>
-            </label>
-            <label htmlFor="wizard-lyrics-upload-input" className="md-button-outlined cursor-pointer flex items-center gap-2">
-              <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Upload Lyrics File (.rtf, .lrc, .txt)</span>
-              <input
-                id="wizard-lyrics-upload-input"
-                type="file"
-                accept=".json,.srt,.rtf,.lrc,.vtt,.txt"
-                onChange={handleLyricsFileUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-        </div>
-
-        {/* Lyrics Text Preview Box */}
-        <div className="space-y-3">
-          <label htmlFor="wizard-lyrics-textarea" className="text-sm font-bold text-[var(--md-sys-color-on-surface)] flex items-center justify-between">
-            <span>Lyrics Content & Timings (RTF Unicode Auto-Decoded):</span>
-            <span className="text-[10px] text-[var(--md-sys-color-tertiary)] font-mono">Auto-Devanagari Ready</span>
+        {/* Smooth Fades Checkbox + Build Buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--md-sys-color-outline-variant)]">
+          <label className="inline-flex items-center gap-2 text-xs text-[var(--md-sys-color-on-surface)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={enableCinemaFades}
+              onChange={(e) => setEnableCinemaFades(e.target.checked)}
+              className="accent-[var(--md-sys-color-primary)] rounded"
+            />
+            <span>Add smooth Video & Audio Fade In / Fade Out</span>
           </label>
-          <textarea
-            id="wizard-lyrics-textarea"
-            value={rawLyricsText}
-            onChange={(e) => setRawLyricsText(e.target.value)}
-            rows={5}
-            placeholder="Paste your lyrics here..."
-            className="w-full bg-[var(--md-sys-color-surface-container-highest)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] px-4 py-3 rounded-xl font-mono resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)]"
-          />
-        </div>
 
-        {/* Media Background Images Input */}
-        <div className="space-y-3 md-surface-container p-6">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-[var(--md-sys-color-secondary)] flex items-center gap-1.5">
-              <ImageIcon className="w-5 h-5 text-[var(--md-sys-color-secondary)]" aria-hidden="true" />
-              3. Background Image Sequence ({uploadedImages.length} items loaded)
-            </span>
-            <label htmlFor="wizard-images-upload-input" className="md-button-tonal cursor-pointer flex items-center gap-1.5 text-sm">
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              <span>Add Images/Videos</span>
-              <input
-                id="wizard-images-upload-input"
-                type="file"
-                multiple
-                accept="image/*,video/*"
-                onChange={handleImagesUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 mt-2">
-            {uploadedImages.map((img) => (
-              <div key={img.id} className="relative rounded-xl overflow-hidden border border-white/10 aspect-video bg-zinc-950 group">
-                <img src={img.url} alt={img.name} className="w-full h-full object-cover" />
-                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity p-2 flex flex-col justify-between text-[10px]">
-                  <span className="text-white font-bold truncate">{img.name}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Theme, Quality & Aspect Ratio Selectors */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mt-2">
-          <div>
-            <label htmlFor="wizard-theme-select" className="text-sm font-bold text-[var(--md-sys-color-on-surface)] mb-2 block">Visual Theme</label>
-            <select
-              id="wizard-theme-select"
-              value={selectedTheme}
-              onChange={(e) => setSelectedTheme(e.target.value as VisualThemePreset)}
-              className="w-full bg-[var(--md-sys-color-surface-container-highest)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] px-3 py-2.5 rounded-xl font-bold focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none"
+          <div className="flex items-center gap-2 ml-auto">
+            <button type="button" onClick={onClose} className="md-button-outlined !py-2 !px-3.5 !text-xs">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBuildProject(false)}
+              className="md-button-filled !py-2 !px-4 !text-xs inline-flex items-center gap-1.5"
             >
-              {THEME_PRESETS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              <span>Create in Studio</span>
+            </button>
           </div>
-
-          <div>
-            <span className="text-sm font-bold text-[var(--md-sys-color-on-surface)] mb-2 block">Aspect Ratio</span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setAspectRatio('16:9')}
-                className={`flex-1 py-2.5 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 border transition-colors focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none ${
-                  aspectRatio === '16:9' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] border-transparent' : 'bg-[var(--md-sys-color-surface-container-highest)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)]'
-                }`}
-              >
-                <Monitor className="w-4 h-4" aria-hidden="true" /> 16:9
-              </button>
-              <button
-                type="button"
-                onClick={() => setAspectRatio('9:16')}
-                className={`flex-1 py-2.5 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 border transition-colors focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none ${
-                  aspectRatio === '9:16' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] border-transparent' : 'bg-[var(--md-sys-color-surface-container-highest)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)]'
-                }`}
-              >
-                <Smartphone className="w-4 h-4" aria-hidden="true" /> 9:16
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="wizard-quality-select" className="text-sm font-bold text-[var(--md-sys-color-on-surface)] mb-2 block">Output Quality</label>
-            <select
-              id="wizard-quality-select"
-              value={quality}
-              onChange={(e) => setQuality(e.target.value as ResolutionQuality)}
-              className="w-full bg-[var(--md-sys-color-surface-container-highest)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] px-3 py-2.5 rounded-xl font-bold focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] focus-visible:outline-none"
-            >
-              <option value="2160p">✨ 4K Ultra HD (3840x2160)</option>
-              <option value="1440p">2K QHD (2560x1440)</option>
-              <option value="1080p">1080p Full HD (1920x1080)</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Modal Bottom Actions */}
-        <div className="flex items-center justify-end gap-3 pt-6 border-t border-[var(--md-sys-color-outline-variant)]">
-          <button
-            type="button"
-            onClick={onClose}
-            className="md-button-text"
-          >
-            Cancel
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleGenerate(false)}
-            className="md-button-tonal flex items-center gap-2"
-          >
-            <Play className="w-4 h-4" aria-hidden="true" />
-            <span>Generate & Preview</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleGenerate(true)}
-            className="md-button-filled flex items-center gap-2"
-          >
-            <Zap className="w-4 h-4" aria-hidden="true" />
-            <span>Generate & Export 4K MP4</span>
-          </button>
         </div>
       </div>
     </div>
