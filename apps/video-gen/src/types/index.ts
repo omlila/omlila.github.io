@@ -154,7 +154,56 @@ export interface BackgroundTransformConfig {
   fitMode: 'cover' | 'contain' | 'custom';
 }
 
-export type SceneTransitionType = 'crossfade' | 'fade-black' | 'blur-dissolve' | 'instant-cut';
+export type SceneTransitionType =
+  | 'crossfade'
+  | 'fade-black'
+  | 'blur-dissolve'
+  | 'instant-cut'
+  | 'slide-left'
+  | 'zoom-blur'
+  | 'wipe-right'
+  | 'flash-cut';
+
+export type ColorLookPreset =
+  | 'none'
+  | 'cinema-warm'
+  | 'teal-orange'
+  | 'moody-contrast'
+  | 'vintage-film'
+  | 'crisp-bw'
+  | 'dreamy-soft';
+
+export type PipLayoutPreset =
+  | 'pip-br'
+  | 'pip-tr'
+  | 'pip-bl'
+  | 'pip-tl'
+  | 'split-lr'
+  | 'split-tb'
+  | 'circle-br'
+  | 'double-exposure';
+
+export type PipOverlayAnimation = 'fade' | 'pop' | 'slide' | 'none';
+
+export interface PipOverlayConfig {
+  enabled: boolean;
+  mediaUrl: string;
+  mediaType: 'image' | 'video';
+  mediaName: string;
+  sourceClipId?: string;
+  layout: PipLayoutPreset;
+  scalePercent: number; // 15 to 60 (% of canvas width for corner/circle PiP)
+  offsetXPercent?: number; // -40 to 40 fine horizontal nudge
+  offsetYPercent?: number; // -40 to 40 fine vertical nudge
+  borderRadiusPx?: number; // baseline at 1080 width
+  borderWidthPx?: number; // baseline at 1080 width
+  borderColor?: string;
+  opacity: number; // 0.15 to 1.0
+  animation: PipOverlayAnimation;
+  startOffsetSec?: number; // delay within clip (default 0)
+  endOffsetSec?: number; // optional end within clip (default clip duration)
+  trimStartSec?: number; // video in-point offset for PiP video
+}
 
 export interface MediaSequenceItem {
   id: string;
@@ -175,6 +224,8 @@ export interface MediaSequenceItem {
   sourceVideoId?: string; // Grouping identifier for subsections of the same video
   transitionType?: SceneTransitionType; // Optional per-scene transition override
   transitionDurationSec?: number; // Duration of transition into this scene (seconds)
+  pipOverlay?: PipOverlayConfig; // Dual-scene Picture-in-Picture / Split Screen / Double Exposure overlay
+  colorLook?: ColorLookPreset; // Per-clip visual color grade preset
 }
 
 export type TitleCardStyle = 'minimal-fade' | 'cinema-gold' | 'reels-bold' | 'subscribe-cta';
@@ -206,6 +257,8 @@ export interface StyleConfig {
   audioFadeInSec?: number; // Master audio volume fade-in (0 to 5s)
   audioFadeOutSec?: number; // Master audio volume fade-out (0 to 5s)
   clipRange?: ClipRangeConfig; // Optional highlight / Reel clip range
+  audioMarkers?: number[]; // Optional Facebook-style marked timestamps on the waveform (in seconds)
+  colorLook?: ColorLookPreset; // Global visual color filter look
   motionCurve?: MotionCurve; // OpenReel-inspired animation easing curves
   videoPlaybackRate?: number; // Global video speed multiplier (0.25x to 2.0x)
   enableVideoSlowMotion?: boolean; // Global video slow-motion toggle

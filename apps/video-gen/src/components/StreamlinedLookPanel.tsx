@@ -25,6 +25,7 @@ import type {
   VisualThemePreset,
 } from '../types';
 import { THEME_PRESETS } from '../data/themePresets';
+import { COLOR_LOOK_PRESETS } from '../utils/visualEffects';
 
 interface StreamlinedLookPanelProps {
   style: StyleConfig;
@@ -346,6 +347,40 @@ export const StreamlinedLookPanel: React.FC<StreamlinedLookPanelProps> = ({
             </div>
           </>
         )}
+
+        {/* 1-Click Film Color Looks */}
+        <div className="pt-2 border-t border-[var(--md-sys-color-outline-variant)]/60">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+              Color Look
+            </span>
+            <span className="text-[10px] text-[var(--md-sys-color-primary)]">
+              {COLOR_LOOK_PRESETS.find((c) => c.id === (style.colorLook || 'none'))?.label || 'Original'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {COLOR_LOOK_PRESETS.map((look) => {
+              const active = (style.colorLook || 'none') === look.id;
+              return (
+                <button
+                  key={look.id}
+                  type="button"
+                  onClick={() => update('colorLook', look.id)}
+                  aria-pressed={active}
+                  title={look.description}
+                  className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    active
+                      ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                      : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                  }`}
+                >
+                  <span className={`w-2.5 h-2.5 rounded-full bg-gradient-to-br ${look.swatch} shrink-0`} />
+                  <span>{look.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="pt-1 border-t border-[var(--md-sys-color-outline-variant)]/60">
           <span className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-2">

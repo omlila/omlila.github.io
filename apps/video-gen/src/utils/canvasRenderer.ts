@@ -1,5 +1,14 @@
-import type { LyricLine, MotionCurve, StyleConfig, BackgroundTransformConfig, SceneTransitionType } from '../types';
+import type {
+  LyricLine,
+  MotionCurve,
+  StyleConfig,
+  BackgroundTransformConfig,
+  SceneTransitionType,
+  PipOverlayConfig,
+  ColorLookPreset,
+} from '../types';
 import { calculateFadeMultiplier, calculateTitleCardState, getEffectiveTimeWindow } from './studioTimeline';
+import { calculatePipFrameGeometry, getColorLookFilter } from './visualEffects';
 
 /**
  * OpenReel-inspired Easing Functions for High-Quality Keyframe Animations.
@@ -42,31 +51,42 @@ export function renderLyricFrame(
   bgTransitionProgress?: number,
   bgTransform?: BackgroundTransformConfig,
   nextBgTransform?: BackgroundTransformConfig,
-  transitionType?: SceneTransitionType
+  transitionType?: SceneTransitionType,
+  pipElement?: HTMLImageElement | HTMLVideoElement | null,
+  pipConfig?: PipOverlayConfig | null,
+  timeInSceneSec: number = 0,
+  sceneDurationSec: number = 5,
+  clipColorLook?: ColorLookPreset
 ) {
   ctx.save();
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = style.backgroundColor || '#09090b';
   ctx.fillRect(0, 0, width, height);
 
-  // Helper for drawing media with Ken Burns
-  const drawMediaLayer = (
-    media: HTMLImageElement | HTMLVideoElement, 
-    globalAlpha: number = 1.0, 
-    customTransform?: BackgroundTransformConfig
+  const colorLookFilter = getColorLookFilter(clipColorLook, style.colorLook);
+  const pipGeom =
+    pipElement && pipConfig?.enabled
+      ? calculatePipFrameGeometry(width, height, pipConfig, timeInSceneSec, sceneDurationSec)
+      : null;
+
+  // Helper to cover-fit any media neatly inside an arbitrary target rectangle
+  const drawMediaInRect = (
+    media: HTMLImageElement | HTMLVideoElement,
+    rect: { x: number; y: number; w: number; h: number },
+    globalAlpha: number = 1.0,
+    customTransform?: BackgroundTransformConfig,
+    extraFilter: string = ''
   ) => {
-    const mediaWidth = (media as any).videoWidth || media.width || width;
-    const mediaHeight = (media as any).videoHeight || media.height || height;
-    
-    // Fallback to global style transform if item doesn't have one
+    const mediaWidth = (media as any).videoWidth || media.width || rect.w;
+    const mediaHeight = (media as any).videoHeight || media.height || rect.h;
     const transformToUse = customTransform || style.backgroundTransform;
-    
     const bgScaleMulti = transformToUse?.scale ?? 1.0;
     const bgFitMode = transformToUse?.fitMode ?? 'cover';
 
-    let scale = bgFitMode === 'contain'
-      ? Math.min(width / mediaWidth, height / mediaHeight)
-      : Math.max(width / mediaWidth, height / mediaHeight);
+    let scale =
+      bgFitMode === 'contain'
+        ? Math.min(rect.w / mediaWidth, rect.h / mediaHeight)
+        : Math.max(rect.w / mediaWidth, rect.h / mediaHeight);
 
     scale *= bgScaleMulti;
 
@@ -75,47 +95,67 @@ export function renderLyricFrame(
       ctx.globalAlpha = Math.max(0, Math.min(1, globalAlpha));
     }
 
-    // Ken Burns (Zoom / Pan) Motion Effect: Only apply to STILL PHOTOS (images), never to live video clips!
+    const combinedFilter = [colorLookFilter, extraFilter].filter(Boolean).join(' ');
+    if (combinedFilter) {
+      ctx.filter = combinedFilter;
+    }
+
     const isStillImage = !(media instanceof HTMLVideoElement);
     if (style.enableKenBurns && isStillImage) {
       const minOverscan = 1.15;
-      const zoomCycle = (1 + Math.sin(currentTime * 0.15)) * 0.5; // 0.0 to 1.0
-      const kbZoom = minOverscan + zoomCycle * 0.12; // 1.15 to 1.27
-      scale *= kbZoom;
+      const zoomCycle = (1 + Math.sin(currentTime * 0.15)) * 0.5;
+      scale *= minOverscan + zoomCycle * 0.12;
     }
 
     const drawWidth = Math.round(mediaWidth * scale);
     const drawHeight = Math.round(mediaHeight * scale);
-    
-    let offsetX = (width - drawWidth) / 2 + (width * ((transformToUse?.offsetXPercent ?? 0) / 100));
-    let offsetY = (height - drawHeight) / 2 + (height * ((transformToUse?.offsetYPercent ?? 0) / 100));
+
+    let offsetX = rect.x + (rect.w - drawWidth) / 2 + rect.w * ((transformToUse?.offsetXPercent ?? 0) / 100);
+    let offsetY = rect.y + (rect.h - drawHeight) / 2 + rect.h * ((transformToUse?.offsetYPercent ?? 0) / 100);
 
     if (style.enableKenBurns && isStillImage) {
-      const maxPanX = Math.max(0, (drawWidth - width) / 2);
-      const maxPanY = Math.max(0, (drawHeight - height) / 2);
-      const panX = Math.cos(currentTime * 0.08) * (maxPanX * 0.6);
-      const panY = Math.sin(currentTime * 0.06) * (maxPanY * 0.6);
-      offsetX += panX;
-      offsetY += panY;
+      const maxPanX = Math.max(0, (drawWidth - rect.w) / 2);
+      const maxPanY = Math.max(0, (drawHeight - rect.h) / 2);
+      offsetX += Math.cos(currentTime * 0.08) * (maxPanX * 0.6);
+      offsetY += Math.sin(currentTime * 0.06) * (maxPanY * 0.6);
 
-      // Ensure the image always fully covers the canvas boundary without black gaps
-      if (drawWidth >= width) {
-        offsetX = Math.min(0, Math.max(width - drawWidth, offsetX));
+      if (drawWidth >= rect.w) {
+        offsetX = Math.min(rect.x, Math.max(rect.x + rect.w - drawWidth, offsetX));
       }
-      if (drawHeight >= height) {
-        offsetY = Math.min(0, Math.max(height - drawHeight, offsetY));
+      if (drawHeight >= rect.h) {
+        offsetY = Math.min(rect.y, Math.max(rect.y + rect.h - drawHeight, offsetY));
       }
     }
-
-    const finalX = Math.round(offsetX);
-    const finalY = Math.round(offsetY);
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     try {
-      ctx.drawImage(media, finalX, finalY, drawWidth, drawHeight);
+      ctx.drawImage(media, Math.round(offsetX), Math.round(offsetY), drawWidth, drawHeight);
     } catch { /* video element seeking frame safety */ }
     ctx.restore();
+  };
+
+  // Helper for drawing primary media (clips to primaryRect cleanly in Split-Screen layouts)
+  const drawMediaLayer = (
+    media: HTMLImageElement | HTMLVideoElement,
+    globalAlpha: number = 1.0,
+    customTransform?: BackgroundTransformConfig,
+    extraFilter: string = ''
+  ) => {
+    const targetRect =
+      pipGeom && pipGeom.visible && pipGeom.isSplit
+        ? pipGeom.primaryRect
+        : { x: 0, y: 0, w: width, h: height };
+    if (pipGeom && pipGeom.visible && pipGeom.isSplit) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(targetRect.x, targetRect.y, targetRect.w, targetRect.h);
+      ctx.clip();
+      drawMediaInRect(media, targetRect, globalAlpha, customTransform, extraFilter);
+      ctx.restore();
+    } else {
+      drawMediaInRect(media, targetRect, globalAlpha, customTransform, extraFilter);
+    }
   };
 
   // Draw background media with multi-type scene transition blending
@@ -125,28 +165,70 @@ export function renderLyricFrame(
   if (bgElement) {
     if (hasValidTransition) {
       const p = Math.max(0, Math.min(1, bgTransitionProgress!));
+      const easedP = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
 
       if (activeTransType === 'fade-black') {
-        // Fade current out to pure black, then fade next in from black
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
         if (p < 0.5) {
-          const fadeOutAlpha = 1.0 - (p * 2);
-          drawMediaLayer(bgElement, fadeOutAlpha, bgTransform);
+          drawMediaLayer(bgElement, 1.0 - p * 2, bgTransform);
         } else {
-          const fadeInAlpha = (p - 0.5) * 2;
-          drawMediaLayer(nextBgElement, fadeInAlpha, nextBgTransform);
+          drawMediaLayer(nextBgElement, (p - 0.5) * 2, nextBgTransform);
         }
       } else if (activeTransType === 'blur-dissolve') {
-        // Smooth blur expansion during dissolve with zero-dip constant luminance
         const blurAmount = Math.sin(p * Math.PI) * 14;
+        const blurStr = blurAmount > 0.5 ? `blur(${blurAmount.toFixed(1)}px)` : '';
+        drawMediaLayer(bgElement, 1.0, bgTransform, blurStr);
+        drawMediaLayer(nextBgElement, p, nextBgTransform, blurStr);
+      } else if (activeTransType === 'slide-left') {
+        const shiftX = Math.round(easedP * width);
         ctx.save();
-        if (blurAmount > 0.5) {
-          ctx.filter = `blur(${blurAmount.toFixed(1)}px)`;
-        }
+        ctx.translate(-shiftX, 0);
         drawMediaLayer(bgElement, 1.0, bgTransform);
-        drawMediaLayer(nextBgElement, p, nextBgTransform);
         ctx.restore();
+        ctx.save();
+        ctx.translate(width - shiftX, 0);
+        drawMediaLayer(nextBgElement, 1.0, nextBgTransform);
+        ctx.restore();
+      } else if (activeTransType === 'wipe-right') {
+        drawMediaLayer(bgElement, 1.0, bgTransform);
+        const revealW = Math.round(easedP * width);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, revealW, height);
+        ctx.clip();
+        drawMediaLayer(nextBgElement, 1.0, nextBgTransform);
+        ctx.restore();
+      } else if (activeTransType === 'zoom-blur') {
+        const blurPx = Math.sin(p * Math.PI) * 16;
+        const blurStr = blurPx > 0.5 ? `blur(${blurPx.toFixed(1)}px)` : '';
+        const outScale = 1 + easedP * 0.22;
+        const inScale = 1.22 - easedP * 0.22;
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        ctx.scale(outScale, outScale);
+        ctx.translate(-width / 2, -height / 2);
+        drawMediaLayer(bgElement, 1.0 - easedP, bgTransform, blurStr);
+        ctx.restore();
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        ctx.scale(inScale, inScale);
+        ctx.translate(-width / 2, -height / 2);
+        drawMediaLayer(nextBgElement, easedP, nextBgTransform, blurStr);
+        ctx.restore();
+      } else if (activeTransType === 'flash-cut') {
+        if (p < 0.5) {
+          drawMediaLayer(bgElement, 1.0, bgTransform);
+        } else {
+          drawMediaLayer(nextBgElement, 1.0, nextBgTransform);
+        }
+        const flashAlpha = Math.sin(p * Math.PI) * 0.92;
+        if (flashAlpha > 0.02) {
+          ctx.save();
+          ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
+          ctx.fillRect(0, 0, width, height);
+          ctx.restore();
+        }
       } else {
         // Constant-Luminance Crossfade Dissolve (Zero Dark-Dip flicker)
         drawMediaLayer(bgElement, 1.0, bgTransform);
@@ -221,6 +303,90 @@ export function renderLyricFrame(
     gradient.addColorStop(1, '#020d08');
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, width, height);
+  }
+
+  // 1B. Picture-in-Picture / Split-Screen / Circle Reaction / Double Exposure Dual-Scene Layer
+  if (pipElement && pipGeom && pipGeom.visible && pipGeom.alpha > 0.01) {
+    const r = pipGeom.overlayRect;
+    ctx.save();
+
+    if (pipGeom.isDoubleExposure) {
+      ctx.globalCompositeOperation = 'screen';
+      drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
+    } else if (pipGeom.isSplit) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip();
+      drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
+      ctx.restore();
+
+      if (pipGeom.dividerLine && pipGeom.borderWidth > 0) {
+        ctx.save();
+        ctx.globalAlpha = pipGeom.alpha * 0.9;
+        ctx.strokeStyle = pipGeom.borderColor;
+        ctx.lineWidth = pipGeom.borderWidth;
+        ctx.beginPath();
+        ctx.moveTo(pipGeom.dividerLine.x1, pipGeom.dividerLine.y1);
+        ctx.lineTo(pipGeom.dividerLine.x2, pipGeom.dividerLine.y2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      // Corner PiP or Circle Bubble with smooth pop/slide animation, soft drop shadow, clip, and border
+      const cx = r.x + r.w / 2;
+      const cy = r.y + r.h / 2 + pipGeom.slideOffsetY;
+      ctx.translate(cx, cy);
+      ctx.scale(pipGeom.scale, pipGeom.scale);
+      ctx.translate(-cx, -cy);
+
+      // Soft depth shadow behind inset
+      ctx.save();
+      ctx.globalAlpha = pipGeom.alpha * 0.65;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+      ctx.shadowBlur = Math.round(28 * (width / 1080));
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.round(10 * (width / 1080));
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      if (pipGeom.isCircle) {
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, Math.PI * 2);
+      } else {
+        ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+      }
+      ctx.fill();
+      ctx.restore();
+
+      // Clipped media inset
+      ctx.save();
+      ctx.beginPath();
+      if (pipGeom.isCircle) {
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, Math.PI * 2);
+      } else {
+        ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+      }
+      ctx.clip();
+      drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
+      ctx.restore();
+
+      // Crisp inset frame border
+      if (pipGeom.borderWidth > 0) {
+        ctx.save();
+        ctx.globalAlpha = pipGeom.alpha;
+        ctx.strokeStyle = pipGeom.borderColor;
+        ctx.lineWidth = pipGeom.borderWidth;
+        ctx.beginPath();
+        if (pipGeom.isCircle) {
+          ctx.arc(r.x + r.w / 2, r.y + r.h / 2, Math.max(1, r.w / 2 - pipGeom.borderWidth / 2), 0, Math.PI * 2);
+        } else {
+          ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
   }
 
   // 2. Halftone Pop Art Overlay FX (Cartoon Style)

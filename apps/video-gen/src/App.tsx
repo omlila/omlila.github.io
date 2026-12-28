@@ -53,9 +53,11 @@ import {
   Type,
   Music,
   Keyboard,
+  Cpu,
 } from 'lucide-react';
 import { getMediaFile, getAudioFile, saveAudioFile, saveMediaFile } from './utils/mediaStore';
 import { registerStudioBridge } from './automation/omlilaStudioBridge';
+import { registerStudioWebMcp } from './automation/webMcpRegistry';
 
 interface UndoSnapshot {
   lyrics: LyricLine[];
@@ -109,6 +111,10 @@ export default function App() {
   const [selection, setSelection] = useState<StoryboardSelection>({ kind: 'none' });
   const [isProjectMenuOpen, setIsProjectMenuOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [webMcpStatus, setWebMcpStatus] = useState<{
+    transport: 'document.modelContext' | 'navigator.modelContext' | 'window-fallback';
+    toolCount: number;
+  }>({ transport: 'window-fallback', toolCount: 19 });
 
   const [customAudioName, setCustomAudioName] = useState<string>(() => {
     return localStorage.getItem('omlila_saved_audio_name') || 'Cinematic Journey (Demo)';
@@ -370,7 +376,7 @@ export default function App() {
         const saved = localStorage.getItem('omlila_saved_mediaItems');
         const itemsToRestore: MediaSequenceItem[] = saved ? JSON.parse(saved) : mediaItems;
         if (Array.isArray(itemsToRestore) && itemsToRestore.length > 0) {
-          const restored = await Promise.all(
+          const restoredPrimary = await Promise.all(
             itemsToRestore.map(async (item, idx) => {
               try {
                 const file = await getMediaFile(item.sourceVideoId || item.id);
@@ -382,6 +388,31 @@ export default function App() {
               return { ...item, url: defaultMediaItems[idx % defaultMediaItems.length].url };
             })
           );
+
+          // Second pass: rehydrate Picture-in-Picture overlays from linked clips or IndexedDB
+          const restored = await Promise.all(
+            restoredPrimary.map(async (item) => {
+              if (!item.pipOverlay) return item;
+              const pip = item.pipOverlay;
+              if (pip.sourceClipId) {
+                const linkedClip = restoredPrimary.find(
+                  (c) => c.id === pip.sourceClipId || c.sourceVideoId === pip.sourceClipId
+                );
+                if (linkedClip) {
+                  return { ...item, pipOverlay: { ...pip, mediaUrl: linkedClip.url } };
+                }
+                try {
+                  const pipFile = await getMediaFile(pip.sourceClipId);
+                  if (pipFile && pipFile.size > 0) {
+                    return { ...item, pipOverlay: { ...pip, mediaUrl: URL.createObjectURL(pipFile) } };
+                  }
+                } catch {}
+              }
+              if (pip.mediaUrl && !pip.mediaUrl.startsWith('blob:')) return item;
+              return { ...item, pipOverlay: { ...pip, enabled: false } };
+            })
+          );
+
           if (isMounted) setMediaItems(restored);
         }
       } catch {}
@@ -570,7 +601,35 @@ export default function App() {
     }
   };
 
-  const handleQuickClipRange = (seconds: number | null) => {
+  const handleAddAudioMarker = useCallback(
+    (timeSec: number) => {
+      const safeT = Number(Math.max(0, Math.min(Math.max(1, duration || 24), timeSec)).toFixed(1));
+      recordHistory();
+      setStyleConfig((prev) => {
+        const existing = prev.audioMarkers || [];
+        if (existing.some((m) => Math.abs(m - safeT) < 0.4)) {
+          return prev;
+        }
+        const nextMarkers = [...existing, safeT].sort((a, b) => a - b);
+        return { ...prev, audioMarkers: nextMarkers };
+      });
+      showNotice(`Marked point at ${safeT.toFixed(1)}s — click pin to snap window`);
+    },
+    [duration, recordHistory, showNotice]
+  );
+
+  const handleRemoveAudioMarker = useCallback(
+    (timeSec: number) => {
+      recordHistory();
+      setStyleConfig((prev) => ({
+        ...prev,
+        audioMarkers: (prev.audioMarkers || []).filter((m) => Math.abs(m - timeSec) > 0.05),
+      }));
+    },
+    [recordHistory]
+  );
+
+  const handleQuickClipRange = (seconds: number | 'custom' | null) => {
     recordHistory();
     const safeDur = Math.max(2, duration || 24);
     if (seconds === null) {
@@ -581,19 +640,36 @@ export default function App() {
       showNotice('Using full track length');
       return;
     }
-    const start = Math.min(currentTime, Math.max(0, safeDur - seconds));
+    if (seconds === 'custom') {
+      const existing = styleConfig.clipRange;
+      const start = existing?.enabled
+        ? Math.min(existing.startSec, Math.max(0, safeDur - 2))
+        : Number((safeDur * 0.1).toFixed(1));
+      const end = existing?.enabled
+        ? Math.min(safeDur, Math.max(start + 2, existing.endSec))
+        : Number(Math.min(safeDur, Math.max(start + 2, safeDur * 0.8)).toFixed(1));
+      setStyleConfig((prev) => ({
+        ...prev,
+        clipRange: { enabled: true, startSec: start, endSec: end },
+      }));
+      seek(start);
+      showNotice('Drag edges or top bar on waveform to adjust clip start & end');
+      return;
+    }
+    const baseStart = styleConfig.clipRange?.enabled ? styleConfig.clipRange.startSec : currentTime;
+    const start = Math.min(baseStart, Math.max(0, safeDur - seconds));
     const end = Math.min(safeDur, start + seconds);
     setStyleConfig((prev) => ({
       ...prev,
       clipRange: { enabled: true, startSec: Number(start.toFixed(1)), endSec: Number(end.toFixed(1)) },
     }));
     seek(start);
-    showNotice(`Clipped ${seconds}s highlight window`);
+    showNotice(`Selected ${seconds}s window — drag top bar or edges to move Start & End`);
   };
 
-  const handleSelectPreset = (presetId: string) => {
+  const handleSelectPreset = (presetId: string): boolean => {
     const preset = SAMPLE_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
+    if (!preset) return false;
     recordHistory();
     pause();
     setLrcInputText(preset.lrcContent);
@@ -617,6 +693,7 @@ export default function App() {
     seek(0);
     setIsProjectMenuOpen(false);
     showNotice(`Loaded demo: ${preset.title}`);
+    return true;
   };
 
   const handleApplyAutoVideo = (config: {
@@ -722,6 +799,9 @@ export default function App() {
       } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         handleSplitAtPlayhead();
+      } else if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        handleAddAudioMarker(currentTime);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         seek(Math.min(duration, currentTime + 1));
@@ -739,6 +819,7 @@ export default function App() {
     isAutoWizardOpen,
     handleTogglePlay,
     handleSplitAtPlayhead,
+    handleAddAudioMarker,
     handleUndo,
     handleRedo,
     seek,
@@ -747,7 +828,7 @@ export default function App() {
     selection.kind,
   ]);
 
-  // Keep external automation bridge 100% compatible
+  // Keep external automation bridge & browser-native W3C WebMCP tools synced via live refs (zero stale closures)
   const latestStateRef = useRef({
     lyrics,
     lrcText: lrcInputText,
@@ -756,11 +837,16 @@ export default function App() {
     workspaceTheme,
     mediaItems,
     bgMediaUrl,
+    audioUrl: audioUrl || '',
+    audioName: customAudioName,
+    exportConfig,
     isPlaying,
     currentTime,
     duration,
     bpm: beatSync.bpm,
     beatStrength: beatSync.beatStrength,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
     isReady: true,
   });
 
@@ -772,60 +858,196 @@ export default function App() {
     workspaceTheme,
     mediaItems,
     bgMediaUrl,
+    audioUrl: audioUrl || '',
+    audioName: customAudioName,
+    exportConfig,
     isPlaying,
     currentTime,
     duration,
     bpm: beatSync.bpm,
     beatStrength: beatSync.beatStrength,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
     isReady: true,
   };
 
+  const liveHandlersRef = useRef({
+    recordHistory,
+    handleLrcTextChange,
+    setLyricsFromLines: (lines: LyricLine[]) => {
+      setLyrics(lines);
+      setLrcInputText(formatLyricCuesToLrc(lines));
+    },
+    setStyleConfig,
+    setWorkspaceTheme,
+    setAspectRatio,
+    setMediaItems,
+    setAudioUrl,
+    handleTogglePlay,
+    pause,
+    seek,
+    handleUndo,
+    handleRedo,
+    handleSelectPreset,
+    handleStartExport,
+    showNotice,
+    setExportStatus,
+  });
+
+  liveHandlersRef.current = {
+    recordHistory,
+    handleLrcTextChange,
+    setLyricsFromLines: (lines: LyricLine[]) => {
+      setLyrics(lines);
+      setLrcInputText(formatLyricCuesToLrc(lines));
+    },
+    setStyleConfig,
+    setWorkspaceTheme,
+    setAspectRatio,
+    setMediaItems,
+    setAudioUrl,
+    handleTogglePlay,
+    pause,
+    seek,
+    handleUndo,
+    handleRedo,
+    handleSelectPreset,
+    handleStartExport,
+    showNotice,
+    setExportStatus,
+  };
+
   useEffect(() => {
+    const capturePreviewCanvas = (format: 'png' | 'jpeg' = 'png') => {
+      const canvas = (document.querySelector('canvas[data-studio-preview-canvas="true"]') ||
+        document.querySelector('canvas')) as HTMLCanvasElement | null;
+      if (!canvas) {
+        throw new Error('Studio preview canvas not found in DOM');
+      }
+      return canvas.toDataURL(format === 'jpeg' ? 'image/jpeg' : 'image/png', 0.94);
+    };
+
+    const runProgrammaticExport = async (opts: {
+      aspectRatio?: AspectRatio;
+      quality?: ResolutionQuality;
+      fps?: 24 | 30 | 60;
+      triggerDownload?: boolean;
+      onProgress?: (progress: number, stage: string) => void;
+    } = {}) => {
+      const st = latestStateRef.current;
+      liveHandlersRef.current.pause();
+      const targetConfig: ExportConfig = {
+        aspectRatio: opts.aspectRatio || st.aspectRatio,
+        quality: opts.quality || st.exportConfig.quality,
+        fps: opts.fps || st.exportConfig.fps || 30,
+        clipRange: st.styleConfig.clipRange,
+      };
+      const qCfg = QUALITY_CONFIGS[targetConfig.quality];
+      const dims = qCfg.getDimensions(targetConfig.aspectRatio);
+      const effectiveWin = getEffectiveTimeWindow(st.duration, targetConfig.clipRange);
+
+      const blob = await exportLyricalVideoMP4(
+        st.lyrics,
+        st.audioUrl || '',
+        st.styleConfig,
+        targetConfig,
+        (status) => {
+          liveHandlersRef.current.setExportStatus(status);
+          if (opts.onProgress) opts.onProgress(status.progress, status.stage);
+        },
+        undefined,
+        st.mediaItems
+      );
+      (window as any).lastExportedBlob = blob;
+      const filename = `omlila_video_${targetConfig.quality}_${Date.now()}.mp4`;
+      const downloadUrl = URL.createObjectURL(blob);
+      if (opts.triggerDownload) {
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = filename;
+        a.click();
+      }
+      return {
+        blob,
+        filename,
+        sizeBytes: blob.size,
+        durationSec: Number(effectiveWin.durationSec.toFixed(2)),
+        resolution: `${dims.width}x${dims.height}`,
+        downloadUrl,
+      };
+    };
+
     registerStudioBridge({
       getState: () => latestStateRef.current,
-      setLyrics: (lrc) => handleLrcTextChange(lrc),
+      setLyrics: (lrc) => liveHandlersRef.current.handleLrcTextChange(lrc),
       setTheme: (themeId) => {
         const theme = THEME_PRESETS.find((t) => t.id === themeId);
-        if (theme) setStyleConfig((prev) => ({ ...prev, ...theme.style }));
+        if (theme) liveHandlersRef.current.setStyleConfig((prev) => ({ ...prev, ...theme.style }));
       },
-      setStyleConfig: (cfg) => setStyleConfig((prev) => ({ ...prev, ...cfg })),
-      setWorkspaceTheme: (th) => setWorkspaceTheme(th),
-      setAspectRatio: (r) => setAspectRatio(r),
-      setMediaItems: (items) => setMediaItems(items),
-      addMediaItem: (item) => setMediaItems((prev) => [...prev, item]),
-      setAudioUrl: (url) => setAudioUrl(url),
-      play: handleTogglePlay,
-      pause,
-      togglePlay: handleTogglePlay,
-      seek: (sec) => seek(sec),
+      setStyleConfig: (cfg) => liveHandlersRef.current.setStyleConfig((prev) => ({ ...prev, ...cfg })),
+      setWorkspaceTheme: (th) => liveHandlersRef.current.setWorkspaceTheme(th),
+      setAspectRatio: (r) => liveHandlersRef.current.setAspectRatio(r),
+      setMediaItems: (items) => liveHandlersRef.current.setMediaItems(items),
+      addMediaItem: (item) => liveHandlersRef.current.setMediaItems((prev) => [...prev, item]),
+      setAudioUrl: (url) => liveHandlersRef.current.setAudioUrl(url),
+      play: () => {
+        if (!latestStateRef.current.isPlaying) liveHandlersRef.current.handleTogglePlay();
+      },
+      pause: () => liveHandlersRef.current.pause(),
+      togglePlay: () => liveHandlersRef.current.handleTogglePlay(),
+      seek: (sec) => liveHandlersRef.current.seek(sec),
       exportMP4: async (opts = {}) => {
-        const targetConfig: ExportConfig = {
-          aspectRatio: opts.aspectRatio || aspectRatio,
-          quality: opts.quality || exportConfig.quality,
-          fps: opts.fps || exportConfig.fps || 30,
-          clipRange: styleConfig.clipRange,
-        };
-        const blob = await exportLyricalVideoMP4(
-          lyrics,
-          audioUrl || '',
-          styleConfig,
-          targetConfig,
-          (status) => {
-            setExportStatus(status);
-            if (opts.onProgress) opts.onProgress(status.progress, status.stage);
-          },
-          undefined,
-          mediaItems
-        );
+        const res = await runProgrammaticExport(opts);
         return {
-          blob,
-          filename: `omlila_video_${targetConfig.quality}_${Date.now()}.mp4`,
-          duration,
+          blob: res.blob,
+          filename: res.filename,
+          duration: res.durationSec,
         };
       },
     });
-    (window as any).triggerStudioExport = handleStartExport;
+
+    const webMcpHandle = registerStudioWebMcp({
+      getState: () => latestStateRef.current,
+      recordHistory: () => liveHandlersRef.current.recordHistory(),
+      setAspectRatio: (ratio) => liveHandlersRef.current.setAspectRatio(ratio),
+      setStyleConfig: (updater) => liveHandlersRef.current.setStyleConfig(updater),
+      setMediaItems: (items) => liveHandlersRef.current.setMediaItems(items),
+      setLyrics: (lines) => liveHandlersRef.current.setLyricsFromLines(lines),
+      play: () => {
+        if (!latestStateRef.current.isPlaying) liveHandlersRef.current.handleTogglePlay();
+      },
+      pause: () => liveHandlersRef.current.pause(),
+      seek: (sec) => liveHandlersRef.current.seek(sec),
+      undo: () => liveHandlersRef.current.handleUndo(),
+      redo: () => liveHandlersRef.current.handleRedo(),
+      loadDemoPreset: (presetId) => liveHandlersRef.current.handleSelectPreset(presetId),
+      captureCanvasFrame: (format) => capturePreviewCanvas(format),
+      exportMP4: async (opts) => {
+        const res = await runProgrammaticExport(opts);
+        return {
+          filename: res.filename,
+          sizeBytes: res.sizeBytes,
+          durationSec: res.durationSec,
+          resolution: res.resolution,
+          downloadUrl: res.downloadUrl,
+        };
+      },
+      onAgentActivity: (_toolName, summary) => {
+        liveHandlersRef.current.showNotice(`Agent: ${summary}`);
+      },
+    });
+
+    setWebMcpStatus({
+      transport: webMcpHandle.transport,
+      toolCount: webMcpHandle.toolCount,
+    });
+
+    (window as any).triggerStudioExport = () => liveHandlersRef.current.handleStartExport();
     (window as any).exportLyricalVideoMP4 = exportLyricalVideoMP4;
+
+    return () => {
+      webMcpHandle.dispose();
+    };
   }, []);
 
   const effectiveWindow = getEffectiveTimeWindow(duration, styleConfig.clipRange);
@@ -1019,7 +1241,25 @@ export default function App() {
                   </div>
                   <div className="flex justify-between"><span>Play / Pause</span><kbd className="font-mono">Space</kbd></div>
                   <div className="flex justify-between"><span>Split Clip</span><kbd className="font-mono">S</kbd></div>
+                  <div className="flex justify-between"><span>Mark Audio Point</span><kbd className="font-mono">M</kbd></div>
                   <div className="flex justify-between"><span>Undo / Redo</span><kbd className="font-mono">⌘Z / ⇧⌘Z</kbd></div>
+                </div>
+
+                <div className="pt-1.5 mt-1 border-t border-[var(--md-sys-color-outline-variant)] px-2.5 py-1.5 space-y-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-[var(--md-sys-color-on-surface)] inline-flex items-center gap-1.5">
+                      <Cpu className="w-3 h-3 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                      <span>WebMCP Ready</span>
+                    </span>
+                    <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+                      {webMcpStatus.toolCount} tools
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono truncate opacity-80" title={webMcpStatus.transport}>
+                    {webMcpStatus.transport === 'window-fallback'
+                      ? 'window.omlilaWebMcp + W3C modelContext'
+                      : webMcpStatus.transport}
+                  </div>
                 </div>
               </div>
             )}
@@ -1059,6 +1299,8 @@ export default function App() {
                 aspectRatio={aspectRatio}
                 bgMediaUrl={bgMediaUrl}
                 mediaItems={mediaItems}
+                onUpdateMediaItems={setMediaItems}
+                onRecordHistory={recordHistory}
                 onStyleChange={(nextStyle) => {
                   setStyleConfig(nextStyle);
                 }}
@@ -1084,11 +1326,18 @@ export default function App() {
               audioFadeInSec={styleConfig.audioFadeInSec}
               audioFadeOutSec={styleConfig.audioFadeOutSec}
               clipRange={styleConfig.clipRange}
+              markers={styleConfig.audioMarkers || []}
               onTogglePlay={handleTogglePlay}
               onSeek={seek}
               onVolumeChange={setVolume}
               onUploadAudio={handleAudioFileUpload}
               onQuickClipRange={handleQuickClipRange}
+              onClipRangeDragStart={recordHistory}
+              onChangeClipRange={(nextRange) =>
+                setStyleConfig((prev) => ({ ...prev, clipRange: nextRange }))
+              }
+              onAddMarker={handleAddAudioMarker}
+              onRemoveMarker={handleRemoveAudioMarker}
             />
 
             <HorizontalStoryboard

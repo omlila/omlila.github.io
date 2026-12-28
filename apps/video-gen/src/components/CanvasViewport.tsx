@@ -23,6 +23,7 @@ interface CanvasViewportProps {
   bgMediaUrl?: string;
   mediaItems?: MediaSequenceItem[];
   onUpdateMediaItems?: (items: MediaSequenceItem[]) => void;
+  onRecordHistory?: () => void;
   onStyleChange?: (newStyle: StyleConfig) => void;
   isPlaying?: boolean;
   togglePlay?: () => void;
@@ -41,6 +42,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   bgMediaUrl,
   mediaItems = [],
   onUpdateMediaItems,
+  onRecordHistory,
   onStyleChange,
   isPlaying,
   togglePlay,
@@ -85,10 +87,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           <span className="font-medium text-[var(--md-sys-color-on-surface)]">{ratioConfig.label}</span>
           <span className="opacity-50">•</span>
           <span>{ratioConfig.description}</span>
-          {style.showLyrics !== false && (
+          {(style.showLyrics !== false || mediaItems.some((m) => m.pipOverlay?.enabled)) && (
             <>
               <span className="hidden sm:inline opacity-50">•</span>
-              <span className="hidden sm:inline text-[11px]">Drag text on canvas to reposition</span>
+              <span className="hidden sm:inline text-[11px]">
+                {mediaItems.some((m) => m.pipOverlay?.enabled)
+                  ? 'Drag text or PiP directly on canvas'
+                  : 'Drag text on canvas to reposition'}
+              </span>
             </>
           )}
         </div>
@@ -144,6 +150,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               bgMediaUrl={bgMediaUrl}
               mediaItems={mediaItems}
               onUpdateMediaItems={onUpdateMediaItems}
+              onRecordHistory={onRecordHistory}
               onStyleChange={onStyleChange}
               className="w-full h-full object-contain rounded-lg bg-black shadow-[var(--md-sys-elevation-3)]"
             />

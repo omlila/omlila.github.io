@@ -90,11 +90,28 @@ export interface VideoStudioActions {
   }) => Promise<{ blob: Blob; filename: string; duration: number }>;
 }
 
+import type {
+  WebMcpJsonRpcRequest,
+  WebMcpJsonRpcResponse,
+  WebMcpToolDefinition,
+  WebMcpToolResult,
+} from './webMcpRegistry';
+
+export interface OmlilaWebMcpAPI {
+  protocolVersion: string;
+  transport: 'document.modelContext' | 'navigator.modelContext' | 'window-fallback';
+  toolCount: number;
+  listTools: () => WebMcpToolDefinition[];
+  callTool: (name: string, args?: Record<string, any>) => Promise<WebMcpToolResult>;
+  handleJsonRpc: (req: WebMcpJsonRpcRequest) => Promise<WebMcpJsonRpcResponse>;
+}
+
 export type OmlilaStudioAutomationAPI = OmlilaAppBridge<VideoStudioState> & VideoStudioActions;
 
 declare global {
   interface Window {
     omlilaApps?: Record<string, OmlilaAppBridge>;
     omlilaStudio?: OmlilaStudioAutomationAPI;
+    omlilaWebMcp?: OmlilaWebMcpAPI;
   }
 }

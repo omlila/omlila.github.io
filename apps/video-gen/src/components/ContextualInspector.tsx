@@ -14,12 +14,27 @@ import {
   RotateCcw,
   Repeat,
   FastForward,
+  PictureInPicture2,
+  Upload,
+  Palette,
+  ArrowLeftRight,
 } from 'lucide-react';
-import type { MediaSequenceItem, StyleConfig, TitleCardConfig, TitleCardStyle } from '../types';
+import type {
+  ColorLookPreset,
+  MediaSequenceItem,
+  PipLayoutPreset,
+  PipOverlayAnimation,
+  PipOverlayConfig,
+  StyleConfig,
+  TitleCardConfig,
+  TitleCardStyle,
+} from '../types';
 import type { StoryboardSelection } from './HorizontalStoryboard';
 import { VideoTrimModal } from './VideoTrimModal';
 import { DEFAULT_INTRO_CARD, DEFAULT_OUTRO_CARD, getMediaClipRanges } from '../utils/studioTimeline';
 import { autoContiguousSlice, calculateEffectivePlaybackRate } from '../utils/videoSequencerEngine';
+import { COLOR_LOOK_PRESETS, PIP_LAYOUT_PRESETS } from '../utils/visualEffects';
+import { saveMediaFile } from '../utils/mediaStore';
 
 interface ContextualInspectorProps {
   selection: StoryboardSelection;
@@ -40,6 +55,38 @@ const CARD_STYLES: { id: TitleCardStyle; label: string; desc: string }[] = [
   { id: 'reels-bold', label: 'Reels Bold', desc: 'Punchy high-contrast' },
   { id: 'subscribe-cta', label: 'Channel CTA', desc: 'Pill badge for handle' },
 ];
+
+const PipLayoutGlyph: React.FC<{ layout: PipLayoutPreset }> = ({ layout }) => (
+  <svg
+    viewBox="0 0 28 18"
+    className="w-7 h-[18px] shrink-0 rounded-[3px] border border-current/35 bg-black/25"
+    aria-hidden="true"
+  >
+    {layout === 'pip-br' && <rect x="15" y="9" width="10" height="6.5" rx="1.2" fill="currentColor" />}
+    {layout === 'pip-tr' && <rect x="15" y="2.5" width="10" height="6.5" rx="1.2" fill="currentColor" />}
+    {layout === 'pip-bl' && <rect x="3" y="9" width="10" height="6.5" rx="1.2" fill="currentColor" />}
+    {layout === 'pip-tl' && <rect x="3" y="2.5" width="10" height="6.5" rx="1.2" fill="currentColor" />}
+    {layout === 'split-tb' && (
+      <>
+        <rect x="0" y="9" width="28" height="9" fill="currentColor" fillOpacity="0.65" />
+        <line x1="0" y1="9" x2="28" y2="9" stroke="currentColor" strokeWidth="1.2" />
+      </>
+    )}
+    {layout === 'split-lr' && (
+      <>
+        <rect x="14" y="0" width="14" height="18" fill="currentColor" fillOpacity="0.65" />
+        <line x1="14" y1="0" x2="14" y2="18" stroke="currentColor" strokeWidth="1.2" />
+      </>
+    )}
+    {layout === 'circle-br' && <circle cx="20.5" cy="12" r="4.3" fill="currentColor" />}
+    {layout === 'double-exposure' && (
+      <>
+        <circle cx="11" cy="9" r="5.5" fill="currentColor" fillOpacity="0.55" />
+        <circle cx="17" cy="9" r="5.5" fill="currentColor" fillOpacity="0.55" />
+      </>
+    )}
+  </svg>
+);
 
 export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
   selection,
@@ -330,6 +377,47 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
     updateClip({ durationSec: newDur });
   };
 
+  const attachPipFromSource = (source: { id: string; name: string; url: string; type: 'image' | 'video' }, layout: PipLayoutPreset = 'pip-br') => {
+    const nextPip: PipOverlayConfig = {
+      enabled: true,
+      mediaUrl: source.url,
+      mediaType: source.type,
+      mediaName: source.name,
+      sourceClipId: source.id,
+      layout,
+      scalePercent: layout === 'circle-br' ? 28 : 34,
+      opacity: layout === 'double-exposure' ? 0.55 : 1.0,
+      animation: 'pop',
+      borderRadiusPx: 20,
+      borderWidthPx: 4,
+      borderColor: '#ffffff',
+      offsetXPercent: 0,
+      offsetYPercent: 0,
+    };
+    updateClip({ pipOverlay: nextPip });
+  };
+
+  const updatePip = (patch: Partial<PipOverlayConfig>) => {
+    if (!clip.pipOverlay) return;
+    updateClip({ pipOverlay: { ...clip.pipOverlay, ...patch } });
+  };
+
+  const handleUploadPipMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const pipId = `pip_${Date.now()}`;
+    const url = URL.createObjectURL(file);
+    await saveMediaFile(pipId, file);
+    attachPipFromSource({
+      id: pipId,
+      name: file.name,
+      url,
+      type: file.type.startsWith('video/') ? 'video' : 'image',
+    });
+    e.target.value = '';
+  };
+
+  const otherClipsForPip = mediaItems.filter((m) => m.id !== clip.id);
   const effectiveSpeed = calculateEffectivePlaybackRate(clip, style.videoPlaybackRate ?? 1.0);
 
   return (
@@ -473,6 +561,303 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
             <span>Remove</span>
           </button>
         </div>
+      </div>
+
+      {/* PICTURE-IN-PICTURE / DUAL-SCENE OVERLAY CARD */}
+      <div id="studio-pip-card" className="md-surface-container p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface)] inline-flex items-center gap-1.5 m-0">
+            <PictureInPicture2 className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+            <span>Picture-in-Picture / Dual Scene</span>
+          </h4>
+          {clip.pipOverlay?.enabled && (
+            <button
+              type="button"
+              onClick={() => updateClip({ pipOverlay: undefined })}
+              className="text-[11px] font-medium text-rose-300 hover:underline cursor-pointer"
+            >
+              Remove
+            </button>
+          )}
+        </div>
+
+        {!clip.pipOverlay?.enabled ? (
+          <div className="space-y-2.5">
+            <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] m-0 leading-relaxed">
+              Pair a related second scene with <strong className="text-[var(--md-sys-color-on-surface)]">{clip.name}</strong> for Corner PiP, Split Screen, Circle Reaction, or Double Exposure.
+            </p>
+
+            {otherClipsForPip.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                  Pick Scene 2 from your storyboard:
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {otherClipsForPip.slice(0, 6).map((other) => (
+                    <button
+                      key={other.id}
+                      type="button"
+                      onClick={() =>
+                        attachPipFromSource({
+                          id: other.sourceVideoId || other.id,
+                          name: other.name,
+                          url: other.url,
+                          type: other.type,
+                        })
+                      }
+                      className="flex items-center gap-2 p-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] hover:border-[var(--md-sys-color-primary)] text-left cursor-pointer transition"
+                    >
+                      <div className="w-9 h-7 rounded bg-black/50 overflow-hidden shrink-0 flex items-center justify-center">
+                        {other.type === 'image' || other.thumbnailUrl ? (
+                          <img
+                            src={other.thumbnailUrl || other.url}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Film className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface)] truncate">
+                        {other.name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <label className="md-button-outlined w-full !py-2 !text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+              <span>Upload Second Video / Photo</span>
+              <input type="file" accept="image/*,video/*" onChange={handleUploadPipMedia} className="hidden" />
+            </label>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {/* Visual Scene 1 <-> Scene 2 Pairing Strip with 1-Click Flip */}
+            <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] text-[11px]">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-9 h-7 rounded bg-black/50 overflow-hidden shrink-0 border border-white/15 flex items-center justify-center">
+                  {clip.pipOverlay.mediaType === 'image' ? (
+                    <img src={clip.pipOverlay.mediaUrl} alt="" className="w-full h-full object-cover" />
+                  ) : (
+                    <Film className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] leading-none">Scene 2</div>
+                  <div className="truncate font-medium text-[var(--md-sys-color-on-surface)] mt-0.5">
+                    {clip.pipOverlay.mediaName}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!clip.pipOverlay) return;
+                    const oldMainUrl = clip.url;
+                    const oldMainType = clip.type;
+                    const oldMainName = clip.name;
+                    const oldMainSourceId = clip.sourceVideoId || clip.id;
+                    updateClip({
+                      url: clip.pipOverlay.mediaUrl,
+                      type: clip.pipOverlay.mediaType,
+                      name: clip.pipOverlay.mediaName,
+                      sourceVideoId: clip.pipOverlay.sourceClipId || clip.sourceVideoId,
+                      pipOverlay: {
+                        ...clip.pipOverlay,
+                        mediaUrl: oldMainUrl,
+                        mediaType: oldMainType,
+                        mediaName: oldMainName,
+                        sourceClipId: oldMainSourceId,
+                      },
+                    });
+                  }}
+                  title="Flip Main Scene and Scene 2"
+                  className="px-2 py-1 rounded-md bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] hover:border-[var(--md-sys-color-primary)] text-[10px] font-medium text-[var(--md-sys-color-on-surface)] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3 h-3 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+                  <span>Flip</span>
+                </button>
+                <label className="text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline cursor-pointer">
+                  Replace
+                  <input type="file" accept="image/*,video/*" onChange={handleUploadPipMedia} className="hidden" />
+                </label>
+              </div>
+            </div>
+
+            {/* Easy 1-Click Dual-Scene Layout Presets with Visual Mini Diagrams */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {PIP_LAYOUT_PRESETS.map((preset) => {
+                const active = clip.pipOverlay?.layout === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      updatePip({
+                        layout: preset.id,
+                        opacity: preset.id === 'double-exposure' ? 0.55 : 1.0,
+                        offsetXPercent: 0,
+                        offsetYPercent: 0,
+                      })
+                    }
+                    aria-pressed={active}
+                    className={`p-2 rounded-lg border text-left transition cursor-pointer flex items-center gap-2 ${
+                      active
+                        ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                        : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] hover:border-[var(--md-sys-color-outline)]'
+                    }`}
+                  >
+                    <PipLayoutGlyph layout={preset.id} />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold leading-tight truncate">{preset.label}</div>
+                      <div className="text-[10px] opacity-75 mt-0.5 truncate">{preset.shortDesc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Deep Fine-Tuning for PiP Overlay */}
+            <details className="rounded-lg bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] overflow-hidden group/pip">
+              <summary className="px-3 py-2 flex items-center justify-between text-[11px] font-medium text-[var(--md-sys-color-on-surface)] cursor-pointer">
+                <span>Fine-Tune Overlay Size, Border & Timing</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--md-sys-color-on-surface-variant)] transition-transform group-open/pip:rotate-180" />
+              </summary>
+              <div className="px-3 pb-3 pt-2 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/60 text-[11px]">
+                {!clip.pipOverlay.layout.startsWith('split-') && clip.pipOverlay.layout !== 'double-exposure' && (
+                  <div>
+                    <div className="flex justify-between mb-0.5">
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Inset Size</span>
+                      <span className="font-mono tabular-nums">{clip.pipOverlay.scalePercent}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={15}
+                      max={60}
+                      step={1}
+                      value={clip.pipOverlay.scalePercent}
+                      onChange={(e) => updatePip({ scalePercent: Number(e.target.value) })}
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex justify-between mb-0.5">
+                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Opacity</span>
+                    <span className="font-mono tabular-nums">{Math.round((clip.pipOverlay.opacity ?? 1) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1}
+                    step={0.05}
+                    value={clip.pipOverlay.opacity ?? 1}
+                    onChange={(e) => updatePip({ opacity: Number(e.target.value) })}
+                  />
+                </div>
+
+                <div>
+                  <span className="block text-[var(--md-sys-color-on-surface-variant)] mb-1">Entry Animation</span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['pop', 'fade', 'slide', 'none'] as PipOverlayAnimation[]).map((anim) => (
+                      <button
+                        key={anim}
+                        type="button"
+                        onClick={() => updatePip({ animation: anim })}
+                        className={`py-1 rounded text-[10px] capitalize border cursor-pointer ${
+                          clip.pipOverlay?.animation === anim
+                            ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)]'
+                            : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)]'
+                        }`}
+                      >
+                        {anim}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[10px]">
+                      <span>Start In Clip</span>
+                      <span className="font-mono">{(clip.pipOverlay.startOffsetSec ?? 0).toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0.5, clip.durationSec - 0.5)}
+                      step={0.5}
+                      value={clip.pipOverlay.startOffsetSec ?? 0}
+                      onChange={(e) => updatePip({ startOffsetSec: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px]">
+                      <span>Border</span>
+                      <span className="font-mono">{clip.pipOverlay.borderWidthPx ?? 4}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={12}
+                      step={1}
+                      value={clip.pipOverlay.borderWidthPx ?? 4}
+                      onChange={(e) => updatePip({ borderWidthPx: Number(e.target.value) })}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[10px]">
+                      <span>Position X</span>
+                      <span className="font-mono">{clip.pipOverlay.offsetXPercent ?? 0}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-90}
+                      max={90}
+                      step={1}
+                      value={clip.pipOverlay.offsetXPercent ?? 0}
+                      onChange={(e) => updatePip({ offsetXPercent: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px]">
+                      <span>Position Y</span>
+                      <span className="font-mono">{clip.pipOverlay.offsetYPercent ?? 0}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-90}
+                      max={90}
+                      step={1}
+                      value={clip.pipOverlay.offsetYPercent ?? 0}
+                      onChange={(e) => updatePip({ offsetYPercent: Number(e.target.value) })}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
+                  <span>Tip: Drag or resize PiP directly on the canvas preview</span>
+                  {((clip.pipOverlay.offsetXPercent ?? 0) !== 0 || (clip.pipOverlay.offsetYPercent ?? 0) !== 0) && (
+                    <button
+                      type="button"
+                      onClick={() => updatePip({ offsetXPercent: 0, offsetYPercent: 0 })}
+                      className="text-[var(--md-sys-color-primary)] hover:underline cursor-pointer shrink-0 ml-2 font-medium"
+                    >
+                      Reset Position
+                    </button>
+                  )}
+                </div>
+              </div>
+            </details>
+          </div>
+        )}
       </div>
 
       {/* DEEP EXPLORATION: Advanced Clip Controls */}
@@ -673,6 +1058,33 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
                   onChange={(e) => updateClipTransform({ offsetYPercent: Number(e.target.value) })}
                 />
               </div>
+            </div>
+          </div>
+
+          {/* Per-Clip Color Look Override */}
+          <div>
+            <span className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] mb-1.5 inline-flex items-center gap-1">
+              <Palette className="w-3 h-3" aria-hidden="true" />
+              Clip Color Look
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {COLOR_LOOK_PRESETS.map((look) => {
+                const active = (clip.colorLook || 'none') === look.id;
+                return (
+                  <button
+                    key={look.id}
+                    type="button"
+                    onClick={() => updateClip({ colorLook: look.id as ColorLookPreset })}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] text-left border cursor-pointer ${
+                      active
+                        ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                        : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
+                    }`}
+                  >
+                    {look.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

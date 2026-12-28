@@ -1,8 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { AspectRatio, LyricLine, MediaSequenceItem, StyleConfig } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { AspectRatio, LyricLine, MediaSequenceItem, PipOverlayConfig, StyleConfig } from '../types';
 import { ASPECT_RATIOS } from '../types';
 import { renderLyricFrame } from '../utils/canvasRenderer';
 import { calculateEffectivePlaybackRate, calculateVideoTime, calculateSceneTransition } from '../utils/videoSequencerEngine';
+import {
+  calculatePipFrameGeometry,
+  computePipDirectDragUpdate,
+  type PipDirectDragMode,
+} from '../utils/visualEffects';
 
 interface LyricCanvasRendererProps {
   lyrics: LyricLine[];
@@ -14,6 +19,7 @@ interface LyricCanvasRendererProps {
   bgMediaUrl?: string;
   mediaItems?: MediaSequenceItem[];
   onUpdateMediaItems?: (items: MediaSequenceItem[]) => void;
+  onRecordHistory?: () => void;
   className?: string;
   onStyleChange?: (newStyle: StyleConfig) => void;
   beatStrength?: number; // 0-1 from Web Audio beat detection
@@ -31,6 +37,7 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
   bgMediaUrl,
   mediaItems = [],
   onUpdateMediaItems,
+  onRecordHistory,
   className = '',
   onStyleChange,
   beatStrength = 0,
@@ -38,6 +45,14 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
   watermarkImg,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pipDragCleanupRef = useRef<(() => void) | null>(null);
+  const mediaItemsRef = useRef(mediaItems);
+  mediaItemsRef.current = mediaItems;
+  const [pipDragHud, setPipDragHud] = useState<{
+    mode: PipDirectDragMode;
+    snappedCenterX: boolean;
+    snappedCenterY: boolean;
+  } | null>(null);
   const bgImageRef = useRef<HTMLImageElement | null>(null);
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const loadedMediaCache = useRef<Map<string, HTMLImageElement | HTMLVideoElement>>(new Map());
@@ -46,132 +61,76 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
 
   const targetDim = ASPECT_RATIOS[aspectRatio] || ASPECT_RATIOS['9:16'];
 
-  // Preload sequence images and videos with instant cache population & stale URL recovery
+  // Helper: cache media elements cleanly by (slot + id + type + raw URL) so Flip, Replace, and image/video swaps never read stale assets
+  const getOrCreateCachedMedia = (
+    cacheKey: string,
+    url: string,
+    type: 'image' | 'video',
+    trimStartSec?: number
+  ): HTMLImageElement | HTMLVideoElement | null => {
+    if (!url) return null;
+    const existing = loadedMediaCache.current.get(cacheKey);
+    if (existing) return existing;
+
+    if (type === 'video') {
+      const video = document.createElement('video');
+      video.preload = 'auto';
+      if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+        video.crossOrigin = 'anonymous';
+      }
+      video.src = url;
+      video.loop = true;
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      loadedMediaCache.current.set(cacheKey, video);
+
+      video.onloadedmetadata = () => {
+        const initialTime = Math.max(0.001, trimStartSec ?? 0.001);
+        video.currentTime = initialTime;
+        setBgLoaded(Date.now());
+      };
+      video.onloadeddata = () => setBgLoaded(Date.now());
+      video.oncanplay = () => setBgLoaded(Date.now());
+      video.onseeked = () => setBgLoaded(Date.now());
+      video.load();
+      return video;
+    }
+
+    const img = new Image();
+    if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.src = url;
+    img.onload = () => setBgLoaded(Date.now());
+    loadedMediaCache.current.set(cacheKey, img);
+    return img;
+  };
+
+  // Preload sequence images, videos, AND Picture-in-Picture / Dual-Scene overlays cleanly
   useEffect(() => {
     if (!mediaItems || mediaItems.length === 0) return;
 
     mediaItems.forEach((item) => {
-      const existingEl = loadedMediaCache.current.get(item.id);
-      if (existingEl) {
-        // If blob URL was refreshed by IndexedDB rehydration, update src and reload
-        if (item.url && (existingEl as any).src !== item.url) {
-          (existingEl as any).src = item.url;
-          if (existingEl instanceof HTMLVideoElement) {
-            existingEl.load();
-          }
-        }
-        return;
-      }
-
-      // Share already-loaded media element if same URL or sourceVideoId exists
       if (item.url) {
-        for (const [existingId, m] of loadedMediaCache.current.entries()) {
-          const existing = mediaItems.find(it => it.id === existingId);
-          if (existing?.url === item.url || (m as any).src === item.url) {
-            loadedMediaCache.current.set(item.id, m);
-            return;
-          }
-        }
+        getOrCreateCachedMedia(`main:${item.id}:${item.type}:${item.url}`, item.url, item.type, item.trimStartSec);
       }
-
-      if (item.type === 'image') {
-        const img = new Image();
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
-          img.crossOrigin = 'anonymous';
-        }
-        img.src = item.url;
-        loadedMediaCache.current.set(item.id, img);
-        img.onload = () => {
-          setBgLoaded(Date.now());
-        };
-      } else {
-        const video = document.createElement('video');
-        video.preload = 'auto';
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
-          video.crossOrigin = 'anonymous';
-        }
-        video.src = item.url;
-        video.loop = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.setAttribute('playsinline', '');
-        video.setAttribute('webkit-playsinline', '');
-        loadedMediaCache.current.set(item.id, video);
-
-        // Prime decoder immediately so frame 0 is decoded and visible
-        video.onloadedmetadata = () => {
-          const initialTime = Math.max(0.001, item.trimStartSec ?? 0.001);
-          video.currentTime = initialTime;
-          setBgLoaded(Date.now());
-        };
-        video.onloadeddata = () => {
-          setBgLoaded(Date.now());
-        };
-        video.oncanplay = () => {
-          setBgLoaded(Date.now());
-        };
-        video.onseeked = () => {
-          setBgLoaded(Date.now());
-        };
-        video.load();
+      if (item.pipOverlay?.enabled && item.pipOverlay.mediaUrl) {
+        getOrCreateCachedMedia(
+          `pip:${item.id}:${item.pipOverlay.mediaType}:${item.pipOverlay.mediaUrl}`,
+          item.pipOverlay.mediaUrl,
+          item.pipOverlay.mediaType,
+          item.pipOverlay.trimStartSec
+        );
       }
     });
   }, [mediaItems]);
 
-  // Fail-safe media element resolver (never returns null for valid items)
+  // Fail-safe media element resolver (never returns stale elements across Flip / Replace / URL updates)
   const getMediaElement = (item: MediaSequenceItem | undefined): HTMLImageElement | HTMLVideoElement | null => {
-    if (!item) return null;
-    let cached = loadedMediaCache.current.get(item.id);
-    if (cached) {
-      if (item.url && (cached as any).src !== item.url) {
-        (cached as any).src = item.url;
-        if (cached instanceof HTMLVideoElement) {
-          cached.load();
-        }
-      }
-      return cached;
-    }
-
-    if (item.url) {
-      for (const [id, el] of loadedMediaCache.current.entries()) {
-        const other = mediaItems.find(it => it.id === id);
-        if (other?.url === item.url || (el as any).src === item.url) {
-          loadedMediaCache.current.set(item.id, el);
-          return el;
-        }
-      }
-
-      if (item.type === 'video') {
-        const v = document.createElement('video');
-        v.preload = 'auto';
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
-          v.crossOrigin = 'anonymous';
-        }
-        v.src = item.url;
-        v.loop = true;
-        v.muted = true;
-        v.playsInline = true;
-        v.setAttribute('playsinline', '');
-        v.setAttribute('webkit-playsinline', '');
-        loadedMediaCache.current.set(item.id, v);
-        v.onloadedmetadata = () => {
-          v.currentTime = Math.max(0.001, item.trimStartSec ?? 0.001);
-          setBgLoaded(Date.now());
-        };
-        v.load();
-        return v;
-      } else {
-        const img = new Image();
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
-          img.crossOrigin = 'anonymous';
-        }
-        img.src = item.url;
-        loadedMediaCache.current.set(item.id, img);
-        return img;
-      }
-    }
-
-    return null;
+    if (!item || !item.url) return null;
+    return getOrCreateCachedMedia(`main:${item.id}:${item.type}:${item.url}`, item.url, item.type, item.trimStartSec);
   };
 
   // Keep bg media element updated
@@ -303,9 +262,37 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
           }
         }
 
+        // Resolve & sync optional Picture-in-Picture / Dual-Scene overlay element
+        let pipMedia: HTMLImageElement | HTMLVideoElement | null = null;
+        if (item.pipOverlay?.enabled && item.pipOverlay.mediaUrl) {
+          pipMedia = getOrCreateCachedMedia(
+            `pip:${item.id}:${item.pipOverlay.mediaType}:${item.pipOverlay.mediaUrl}`,
+            item.pipOverlay.mediaUrl,
+            item.pipOverlay.mediaType,
+            item.pipOverlay.trimStartSec
+          );
+          if (pipMedia instanceof HTMLVideoElement) {
+            const pDur = pipMedia.duration && isFinite(pipMedia.duration) && pipMedia.duration > 0 ? pipMedia.duration : 100;
+            const startOff = Math.max(0, item.pipOverlay.startOffsetSec ?? 0);
+            const relT = Math.max(0, sceneInfo.timeInScene - startOff);
+            const targetPipT = ((item.pipOverlay.trimStartSec ?? 0) + relT) % pDur;
+            if (isPlaying) {
+              if (pipMedia.paused) pipMedia.play().catch(() => {});
+              if (Math.abs(pipMedia.currentTime - targetPipT) > 0.6) {
+                pipMedia.currentTime = targetPipT;
+              }
+            } else {
+              if (!pipMedia.paused) pipMedia.pause();
+              if (Math.abs(pipMedia.currentTime - targetPipT) > 0.08) {
+                pipMedia.currentTime = targetPipT;
+              }
+            }
+          }
+        }
+
         // Pause any inactive background video elements to keep audio/video tightly synced
         loadedMediaCache.current.forEach((el) => {
-          if (el instanceof HTMLVideoElement && el !== media && el !== nextMedia && !el.paused) {
+          if (el instanceof HTMLVideoElement && el !== media && el !== nextMedia && el !== pipMedia && !el.paused) {
             el.pause();
           }
         });
@@ -317,19 +304,29 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
           nextMedia: nextMedia || null,
           nextMediaTransform,
           transitionProgress: sceneInfo.transitionProgress,
-          transitionType: sceneInfo.transitionType
+          transitionType: sceneInfo.transitionType,
+          pipMedia,
+          pipConfig: item.pipOverlay || null,
+          timeInScene: sceneInfo.timeInScene,
+          sceneDuration: item.durationSec || 5,
+          clipColorLook: item.colorLook,
         };
       }
     }
 
-    return { 
+    return {
       media: style.backgroundType === 'image' ? bgImageRef.current : bgVideoRef.current,
       activeItem: null,
       mediaTransform: undefined,
       nextMedia: null,
       nextMediaTransform: undefined,
       transitionProgress: 0,
-      transitionType: style.sequenceTransitionType || 'crossfade'
+      transitionType: style.sequenceTransitionType || 'crossfade',
+      pipMedia: null,
+      pipConfig: null,
+      timeInScene: 0,
+      sceneDuration: 5,
+      clipColorLook: undefined,
     };
   };
 
@@ -341,7 +338,19 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const { media, mediaTransform, nextMedia, nextMediaTransform, transitionProgress, transitionType } = getActiveSequenceMedia();
+    const {
+      media,
+      mediaTransform,
+      nextMedia,
+      nextMediaTransform,
+      transitionProgress,
+      transitionType,
+      pipMedia,
+      pipConfig,
+      timeInScene,
+      sceneDuration,
+      clipColorLook,
+    } = getActiveSequenceMedia();
 
     // Attach beat strength and watermark as side-channel properties on ctx for renderer access
     (ctx as any)._beatStrength = beatStrength;
@@ -361,7 +370,12 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
       transitionProgress,
       mediaTransform,
       nextMediaTransform,
-      transitionType
+      transitionType,
+      pipMedia,
+      pipConfig,
+      timeInScene,
+      sceneDuration,
+      clipColorLook
     );
   }, [lyrics, currentTime, duration, isPlaying, style, aspectRatio, targetDim, bgLoaded, mediaItems, beatStrength, bpm, watermarkImg]);
 
@@ -510,10 +524,134 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      pipDragCleanupRef.current?.();
+    };
+  }, []);
+
+  // Compute live geometry of active clip's PiP / Split Screen for direct-canvas drag & resize
+  const activePipState = useMemo(() => {
+    if (!mediaItems || mediaItems.length === 0) return null;
+    const sceneInfo = calculateSceneTransition(
+      currentTime,
+      mediaItems,
+      style.sequenceTransitionDuration ?? style.sequenceCrossfadeDuration ?? 0.8,
+      style.sequenceTransitionType ?? 'crossfade'
+    );
+    if (!sceneInfo?.activeItem) return null;
+    const activeItem = sceneInfo.activeItem;
+    const pip = activeItem.pipOverlay;
+    if (!pip || !pip.enabled) return null;
+    const geom = calculatePipFrameGeometry(
+      targetDim.width,
+      targetDim.height,
+      pip,
+      sceneInfo.timeInScene,
+      activeItem.durationSec || 5
+    );
+    if (!geom.visible || geom.isDoubleExposure) return null;
+    return { activeItem, pip, geom };
+  }, [
+    mediaItems,
+    currentTime,
+    style.sequenceTransitionDuration,
+    style.sequenceCrossfadeDuration,
+    style.sequenceTransitionType,
+    targetDim.width,
+    targetDim.height,
+  ]);
+
+  const patchClipPip = (clipId: string, patch: Partial<PipOverlayConfig>) => {
+    if (!onUpdateMediaItems) return;
+    const currentItems = mediaItemsRef.current;
+    onUpdateMediaItems(
+      currentItems.map((it) =>
+        it.id === clipId && it.pipOverlay
+          ? { ...it, pipOverlay: { ...it.pipOverlay, ...patch } }
+          : it
+      )
+    );
+  };
+
+  const handleStartPipDrag = (mode: PipDirectDragMode, e: React.PointerEvent<HTMLElement>) => {
+    if (!onUpdateMediaItems || !activePipState) return;
+    e.stopPropagation();
+    e.preventDefault();
+    pipDragCleanupRef.current?.();
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    onRecordHistory?.();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const clipId = activePipState.activeItem.id;
+    const initialPip: PipOverlayConfig = { ...activePipState.pip };
+
+    setPipDragHud({ mode, snappedCenterX: false, snappedCenterY: false });
+
+    const onWinMove = (ev: PointerEvent) => {
+      const deltaNormX = (ev.clientX - startX) / rect.width;
+      const deltaNormY = (ev.clientY - startY) / rect.height;
+      const res = computePipDirectDragUpdate(
+        initialPip,
+        mode,
+        deltaNormX,
+        deltaNormY,
+        targetDim.width,
+        targetDim.height
+      );
+      patchClipPip(clipId, res.patch);
+      setPipDragHud({
+        mode,
+        snappedCenterX: res.snappedCenterX,
+        snappedCenterY: res.snappedCenterY,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+      pipDragCleanupRef.current = null;
+    };
+
+    const onWinUp = () => {
+      cleanup();
+      setPipDragHud(null);
+    };
+
+    window.addEventListener('pointermove', onWinMove);
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    pipDragCleanupRef.current = cleanup;
+  };
+
+  const handlePipWheelResize = (e: React.WheelEvent<HTMLElement>) => {
+    if (!onUpdateMediaItems || !activePipState || activePipState.geom.isSplit) return;
+    e.stopPropagation();
+    const step = e.deltaY > 0 ? -2 : 2;
+    const nextScale = Math.max(15, Math.min(60, (activePipState.pip.scalePercent || 32) + step));
+    if (nextScale !== activePipState.pip.scalePercent) {
+      patchClipPip(activePipState.activeItem.id, { scalePercent: nextScale });
+    }
+  };
+
+  const handleResetPipPosition = (e: React.MouseEvent<HTMLElement>) => {
+    if (!onUpdateMediaItems || !activePipState) return;
+    e.stopPropagation();
+    onRecordHistory?.();
+    patchClipPip(activePipState.activeItem.id, { offsetXPercent: 0, offsetYPercent: 0 });
+  };
+
   return (
     <div className={`group/stage relative flex items-center justify-center overflow-hidden rounded-xl border border-white/10 ${className}`}>
       <canvas
         ref={canvasRef}
+        data-studio-preview-canvas="true"
         width={targetDim.width}
         height={targetDim.height}
         onPointerDown={handlePointerDown}
@@ -522,9 +660,142 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         onWheel={handleWheel}
         className={`w-full h-full object-contain max-h-[75vh] ${onStyleChange ? 'cursor-grab active:cursor-grabbing' : ''}`}
       />
+
+      {/* Magnetic Alignment Center Guides (preview-only, never exported to MP4) */}
+      {pipDragHud?.snappedCenterX && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-px border-l border-dashed border-emerald-400/90 z-20 shadow-[0_0_6px_rgba(52,211,153,0.7)]"
+        />
+      )}
+      {pipDragHud?.snappedCenterY && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-px border-t border-dashed border-emerald-400/90 z-20 shadow-[0_0_6px_rgba(52,211,153,0.7)]"
+        />
+      )}
+
+      {/* Direct-Manipulation PiP / Split-Screen Stage Handles (NEVER baked into canvas pixels) */}
+      {onUpdateMediaItems && activePipState && !activePipState.geom.isSplit && (
+        <div
+          role="button"
+          tabIndex={0}
+          data-pip-handle="move"
+          aria-label="Drag Picture-in-Picture overlay to reposition. Double-click to reset."
+          title="Drag to move PiP anywhere • Drag corner dot or scroll to resize • Double-click to reset"
+          style={{
+            left: `${(activePipState.geom.overlayRect.x / targetDim.width) * 100}%`,
+            top: `${(activePipState.geom.overlayRect.y / targetDim.height) * 100}%`,
+            width: `${(activePipState.geom.overlayRect.w / targetDim.width) * 100}%`,
+            height: `${(activePipState.geom.overlayRect.h / targetDim.height) * 100}%`,
+            borderRadius: activePipState.geom.isCircle ? '9999px' : '10px',
+            transform: activePipState.geom.scale !== 1 ? `scale(${activePipState.geom.scale})` : undefined,
+          }}
+          onPointerDown={(e) => handleStartPipDrag('move', e)}
+          onDoubleClick={handleResetPipPosition}
+          onWheel={handlePipWheelResize}
+          className={`group/pipbox absolute z-20 touch-none select-none transition-opacity duration-150 ${
+            pipDragHud
+              ? 'opacity-100 ring-2 ring-emerald-400 cursor-grabbing'
+              : 'opacity-0 hover:opacity-100 focus-visible:opacity-100 ring-2 ring-emerald-400/85 cursor-grab'
+          }`}
+        >
+          {/* Floating Live Pill on Hover / Drag (flips below box when near top edge so it never overlaps stage controls) */}
+          <div
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/85 border border-emerald-400/70 text-[10px] font-mono font-semibold text-white whitespace-nowrap shadow-md ${
+              activePipState.geom.overlayRect.y / targetDim.height < 0.16 ? '-bottom-7' : '-top-7'
+            }`}
+          >
+            {pipDragHud?.mode === 'resize-se'
+              ? `Resize PiP · ${activePipState.pip.scalePercent}%`
+              : pipDragHud?.snappedCenterX && pipDragHud?.snappedCenterY
+              ? 'Centered'
+              : pipDragHud?.snappedCenterX
+              ? 'Center X'
+              : pipDragHud?.snappedCenterY
+              ? 'Center Y'
+              : `Drag PiP · ${activePipState.pip.scalePercent}%`}
+          </div>
+
+          {/* Bottom-Right Direct Corner Resize Handle */}
+          <div
+            role="slider"
+            tabIndex={0}
+            data-pip-handle="resize-se"
+            aria-label="Drag corner to resize Picture-in-Picture overlay"
+            aria-valuemin={15}
+            aria-valuemax={60}
+            aria-valuenow={activePipState.pip.scalePercent}
+            title="Drag corner to resize PiP"
+            onPointerDown={(e) => handleStartPipDrag('resize-se', e)}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="absolute -right-2 -bottom-2 w-4 h-4 rounded-full bg-emerald-400 border-2 border-zinc-950 shadow-md cursor-nwse-resize touch-none hover:scale-125 transition-transform"
+          />
+        </div>
+      )}
+
+      {/* Draggable Split-Screen Seam Divider (Left/Right or Top/Bottom Split) */}
+      {onUpdateMediaItems && activePipState && activePipState.geom.isSplit && activePipState.geom.dividerLine && (
+        activePipState.pip.layout === 'split-lr' ? (
+          <div
+            role="slider"
+            tabIndex={0}
+            data-pip-handle="split-x"
+            aria-label="Drag vertical divider to adjust Left / Right split ratio. Double-click to reset to 50/50."
+            aria-valuemin={22}
+            aria-valuemax={78}
+            aria-valuenow={Math.round((activePipState.geom.primaryRect.w / targetDim.width) * 100)}
+            title="Drag to resize Left / Right split • Double-click for 50 / 50"
+            style={{ left: `${(activePipState.geom.primaryRect.w / targetDim.width) * 100}%` }}
+            onPointerDown={(e) => handleStartPipDrag('split-x', e)}
+            onDoubleClick={handleResetPipPosition}
+            className={`absolute inset-y-0 -translate-x-1/2 w-5 z-20 flex items-center justify-center cursor-col-resize touch-none select-none transition-opacity duration-150 ${
+              pipDragHud ? 'opacity-100' : 'opacity-0 group-hover/stage:opacity-100'
+            }`}
+          >
+            <div className="px-1 py-2.5 rounded-full bg-black/85 border border-emerald-400/80 shadow-lg flex flex-col items-center gap-0.5">
+              <span className="w-0.5 h-3 rounded-full bg-emerald-400" />
+            </div>
+            {pipDragHud?.mode === 'split-x' && (
+              <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/85 border border-emerald-400/70 text-[10px] font-mono text-white whitespace-nowrap shadow-md">
+                {Math.round((activePipState.geom.primaryRect.w / targetDim.width) * 100)}% /{' '}
+                {100 - Math.round((activePipState.geom.primaryRect.w / targetDim.width) * 100)}%
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            role="slider"
+            tabIndex={0}
+            data-pip-handle="split-y"
+            aria-label="Drag horizontal divider to adjust Top / Bottom split ratio. Double-click to reset to 50/50."
+            aria-valuemin={22}
+            aria-valuemax={78}
+            aria-valuenow={Math.round((activePipState.geom.primaryRect.h / targetDim.height) * 100)}
+            title="Drag to resize Top / Bottom split • Double-click for 50 / 50"
+            style={{ top: `${(activePipState.geom.primaryRect.h / targetDim.height) * 100}%` }}
+            onPointerDown={(e) => handleStartPipDrag('split-y', e)}
+            onDoubleClick={handleResetPipPosition}
+            className={`absolute inset-x-0 -translate-y-1/2 h-5 z-20 flex items-center justify-center cursor-row-resize touch-none select-none transition-opacity duration-150 ${
+              pipDragHud ? 'opacity-100' : 'opacity-0 group-hover/stage:opacity-100'
+            }`}
+          >
+            <div className="px-2.5 py-1 rounded-full bg-black/85 border border-emerald-400/80 shadow-lg flex items-center gap-0.5">
+              <span className="h-0.5 w-3 rounded-full bg-emerald-400" />
+            </div>
+            {pipDragHud?.mode === 'split-y' && (
+              <div className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full bg-black/85 border border-emerald-400/70 text-[10px] font-mono text-white whitespace-nowrap shadow-md">
+                {Math.round((activePipState.geom.primaryRect.h / targetDim.height) * 100)}% /{' '}
+                {100 - Math.round((activePipState.geom.primaryRect.h / targetDim.height) * 100)}%
+              </div>
+            )}
+          </div>
+        )
+      )}
+
       {onStyleChange && (
-        <div className="absolute top-2.5 left-2.5 opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
-          <div className="bg-black/75 backdrop-blur-sm p-0.5 rounded-lg border border-white/15 flex gap-0.5 shadow-lg pointer-events-auto">
+        <div className="absolute top-2.5 left-2.5 z-30 opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+          <div className="bg-black/75 backdrop-blur-sm p-0.5 rounded-lg border border-white/15 flex items-center gap-0.5 shadow-lg pointer-events-auto">
             <button
               type="button"
               onClick={() => setDragMode('text')}
@@ -540,6 +811,11 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
             >
               Pan Image
             </button>
+            {activePipState && (
+              <span className="px-2 py-1 text-[10px] font-medium text-emerald-300 border-l border-white/15 ml-0.5">
+                {activePipState.geom.isSplit ? 'Drag Seam' : 'Drag PiP'}
+              </span>
+            )}
           </div>
         </div>
       )}

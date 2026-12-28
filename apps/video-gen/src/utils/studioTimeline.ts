@@ -66,6 +66,71 @@ export function getEffectiveTimeWindow(
   };
 }
 
+export type ClipRangeDragMode = 'start' | 'end' | 'move';
+
+/**
+ * Computes a clamped, rounded ClipRangeConfig when dragging either the Start edge,
+ * the End edge, or sliding the entire selected duration window across the waveform.
+ */
+export function updateClipRangeByDrag(
+  initialRange: { startSec: number; endSec: number },
+  mode: ClipRangeDragMode,
+  deltaSec: number,
+  totalDurationSec: number,
+  minDurationSec: number = 1.0
+): ClipRangeConfig {
+  const safeTotal = Math.max(1, Number.isFinite(totalDurationSec) && totalDurationSec > 0 ? totalDurationSec : 30);
+  const minSpan = Math.min(safeTotal, Math.max(0.5, minDurationSec));
+  const initStart = Math.max(0, Math.min(safeTotal - minSpan, initialRange.startSec || 0));
+  const initEnd = Math.max(initStart + minSpan, Math.min(safeTotal, initialRange.endSec || safeTotal));
+  const delta = Number.isFinite(deltaSec) ? deltaSec : 0;
+
+  let nextStart = initStart;
+  let nextEnd = initEnd;
+
+  if (mode === 'start') {
+    nextStart = Math.max(0, Math.min(initEnd - minSpan, initStart + delta));
+  } else if (mode === 'end') {
+    nextEnd = Math.max(initStart + minSpan, Math.min(safeTotal, initEnd + delta));
+  } else {
+    const span = Math.max(minSpan, Math.min(safeTotal, initEnd - initStart));
+    nextStart = Math.max(0, Math.min(safeTotal - span, initStart + delta));
+    nextEnd = Math.min(safeTotal, nextStart + span);
+  }
+
+  return {
+    enabled: true,
+    startSec: Number(nextStart.toFixed(1)),
+    endSec: Number(nextEnd.toFixed(1)),
+  };
+}
+
+/**
+ * Snaps a clip window cleanly to start at a marked timestamp (e.g., Facebook-style waveform pin click),
+ * preserving the active window duration when clipped or using a sensible default span when unclipped.
+ */
+export function snapClipWindowToPoint(
+  pointSec: number,
+  currentRange: ClipRangeConfig | undefined | null,
+  totalDurationSec: number,
+  defaultSpanSec: number = 15
+): ClipRangeConfig {
+  const safeTotal = Math.max(1, Number.isFinite(totalDurationSec) && totalDurationSec > 0 ? totalDurationSec : 30);
+  const currentWin = getEffectiveTimeWindow(safeTotal, currentRange);
+  const span = currentWin.isClipped
+    ? Math.max(1, Math.min(safeTotal, currentWin.durationSec))
+    : Math.max(1, Math.min(safeTotal, Math.min(defaultSpanSec, safeTotal * 0.65)));
+
+  const clampedStart = Math.max(0, Math.min(safeTotal - span, Number.isFinite(pointSec) ? pointSec : 0));
+  const clampedEnd = Math.min(safeTotal, clampedStart + span);
+
+  return {
+    enabled: true,
+    startSec: Number(clampedStart.toFixed(1)),
+    endSec: Number(clampedEnd.toFixed(1)),
+  };
+}
+
 /**
  * Calculates a smooth 0..1 fade multiplier for both video fade-from/to-black and audio gain ramps.
  * Automatically scales overlapping fade-in and fade-out proportionally so they never jump.

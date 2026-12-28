@@ -28,6 +28,7 @@ import {
   ArrowLeftRight,
   Clapperboard,
   Flag,
+  PictureInPicture2,
 } from 'lucide-react';
 import type { MediaSequenceItem, SceneTransitionType, TitleCardConfig } from '../types';
 import { getMediaClipRanges } from '../utils/studioTimeline';
@@ -57,10 +58,14 @@ interface HorizontalStoryboardProps {
 }
 
 const TRANSITION_OPTIONS: { id: SceneTransitionType; label: string; short: string; desc: string }[] = [
-  { id: 'crossfade', label: 'Crossfade', short: 'Fade', desc: 'Smooth blend between clips' },
-  { id: 'blur-dissolve', label: 'Blur Dissolve', short: 'Blur', desc: 'Dreamy soft focus blend' },
-  { id: 'fade-black', label: 'Dip to Black', short: 'Black', desc: 'Fade out and in via black' },
-  { id: 'instant-cut', label: 'Hard Cut', short: 'Cut', desc: 'Snappy instant Reel cut' },
+  { id: 'crossfade', label: 'Crossfade', short: 'Fade', desc: 'Smooth blend' },
+  { id: 'blur-dissolve', label: 'Blur Dissolve', short: 'Blur', desc: 'Soft dreamy blend' },
+  { id: 'slide-left', label: 'Slide Left', short: 'Slide', desc: 'Dynamic push cut' },
+  { id: 'zoom-blur', label: 'Zoom Blur', short: 'Zoom', desc: 'Punchy Reel whip' },
+  { id: 'wipe-right', label: 'Wipe Reveal', short: 'Wipe', desc: 'Clean swipe reveal' },
+  { id: 'flash-cut', label: 'Flash Cut', short: 'Flash', desc: 'Music beat flash' },
+  { id: 'fade-black', label: 'Dip to Black', short: 'Black', desc: 'Cinema fade out/in' },
+  { id: 'instant-cut', label: 'Hard Cut', short: 'Cut', desc: 'Snappy instant cut' },
 ];
 
 interface SortableClipCardProps {
@@ -154,8 +159,15 @@ const SortableClipCard: React.FC<SortableClipCardProps> = ({
           </div>
 
           {/* Duration pill */}
-          <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white font-semibold">
-            {item.durationSec.toFixed(1)}s
+          <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
+            {item.pipOverlay?.enabled && (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] text-[9px] font-bold">
+                PiP
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white font-semibold">
+              {item.durationSec.toFixed(1)}s
+            </span>
           </div>
 
           {/* Active playhead bar along top */}
@@ -305,8 +317,8 @@ export const HorizontalStoryboard: React.FC<HorizontalStoryboardProps> = ({
 
   const openTransitionMenu = (clipIndex: number, btnEl: HTMLButtonElement) => {
     const rect = btnEl.getBoundingClientRect();
-    const popoverWidth = 224;
-    const popoverHeight = 252;
+    const popoverWidth = 288;
+    const popoverHeight = 258;
     const left = Math.max(12, Math.min(window.innerWidth - popoverWidth - 12, rect.left - popoverWidth / 2 + rect.width / 2));
     const top = Math.max(12, rect.top - popoverHeight - 8);
     setTransitionPopover((prev) =>
@@ -355,6 +367,35 @@ export const HorizontalStoryboard: React.FC<HorizontalStoryboardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (mediaItems.length === 0) return;
+              const activeIdx = clipRanges.findIndex(
+                (r, i) =>
+                  currentTime >= r.startSec &&
+                  (i === clipRanges.length - 1 ? currentTime <= r.endSec : currentTime < r.endSec)
+              );
+              const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+              const targetClip = mediaItems[targetIdx];
+              const targetRange = clipRanges[targetIdx];
+              if (!targetClip) return;
+              onSelect({ kind: 'clip', clipId: targetClip.id });
+              if (targetRange && (currentTime < targetRange.startSec || currentTime > targetRange.endSec)) {
+                onSeek(targetRange.startSec + 0.05);
+              }
+              requestAnimationFrame(() => {
+                document.getElementById('studio-pip-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              });
+            }}
+            disabled={mediaItems.length === 0}
+            title="Pair two scenes together with Picture-in-Picture, Split Screen, Circle Bubble, or Double Exposure"
+            className="md-button-outlined !py-1.5 !px-2.5 !text-xs inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 text-[var(--md-sys-color-primary)]" aria-hidden="true" />
+            <span>PiP / Split</span>
+          </button>
+
           <button
             type="button"
             onClick={onSplitAtPlayhead}
@@ -561,33 +602,35 @@ export const HorizontalStoryboard: React.FC<HorizontalStoryboardProps> = ({
         <div
           data-transition-popover="true"
           style={{ left: transitionPopover.left, top: transitionPopover.top }}
-          className="fixed z-50 w-56 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline)] shadow-[var(--md-sys-elevation-4)] p-2 space-y-1"
+          className="fixed z-50 w-72 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline)] shadow-[var(--md-sys-elevation-4)] p-2.5 space-y-2"
         >
-          <div className="px-2 py-1 text-[11px] font-semibold text-[var(--md-sys-color-on-surface-variant)]">
+          <div className="px-1 text-[11px] font-semibold text-[var(--md-sys-color-on-surface-variant)]">
             Cut Transition
           </div>
-          {TRANSITION_OPTIONS.map((opt) => {
-            const isSelected = activeTransitionType === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  onUpdateTransition(transitionPopover.clipIndex, opt.id, false);
-                  setTransitionPopover(null);
-                }}
-                className={`w-full text-left px-2.5 py-1.5 rounded-lg transition cursor-pointer flex flex-col ${
-                  isSelected
-                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
-                    : 'hover:bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)]'
-                }`}
-              >
-                <span className="text-xs font-semibold">{opt.label}</span>
-                <span className="text-[10px] opacity-75">{opt.desc}</span>
-              </button>
-            );
-          })}
-          <div className="pt-1 mt-1 border-t border-[var(--md-sys-color-outline-variant)]">
+          <div className="grid grid-cols-2 gap-1">
+            {TRANSITION_OPTIONS.map((opt) => {
+              const isSelected = activeTransitionType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    onUpdateTransition(transitionPopover.clipIndex, opt.id, false);
+                    setTransitionPopover(null);
+                  }}
+                  className={`w-full text-left px-2 py-1.5 rounded-lg transition cursor-pointer flex flex-col ${
+                    isSelected
+                      ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                      : 'hover:bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)]'
+                  }`}
+                >
+                  <span className="text-[11px] font-semibold">{opt.label}</span>
+                  <span className="text-[9px] opacity-75">{opt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="pt-1.5 border-t border-[var(--md-sys-color-outline-variant)]">
             <button
               type="button"
               onClick={() => {

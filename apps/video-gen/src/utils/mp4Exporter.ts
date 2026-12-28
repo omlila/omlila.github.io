@@ -80,42 +80,42 @@ async function preloadMediaSequence(items: MediaSequenceItem[]): Promise<Map<str
     document.body.appendChild(hiddenContainer);
   }
 
-  const promises = items.map((item) => {
-    return new Promise<void>((resolve) => {
-      if (item.type === 'image') {
+  const loadSingleAsset = (key: string, type: 'image' | 'video', url: string, trimStartSec?: number) =>
+    new Promise<void>((resolve) => {
+      if (type === 'image') {
         const img = new Image();
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
+        if (!url.startsWith('blob:') && !url.startsWith('data:')) {
           img.crossOrigin = 'anonymous';
         }
-        img.src = item.url;
+        img.src = url;
         img.onload = () => {
-          loadedMap.set(item.id, img);
+          loadedMap.set(key, img);
           resolve();
         };
         img.onerror = () => resolve();
       } else {
         const video = document.createElement('video');
-        if (!item.url.startsWith('blob:') && !item.url.startsWith('data:')) {
+        if (!url.startsWith('blob:') && !url.startsWith('data:')) {
           video.crossOrigin = 'anonymous';
         }
         video.preload = 'auto';
         video.muted = true;
         video.playsInline = true;
-        video.src = item.url;
-        
+        video.src = url;
+
         hiddenContainer!.appendChild(video);
 
         let resolved = false;
         const onReady = () => {
           if (resolved) return;
           resolved = true;
-          loadedMap.set(item.id, video);
+          loadedMap.set(key, video);
           resolve();
         };
 
         const onCanPlay = () => {
           try {
-            video.currentTime = Math.max(0.001, item.trimStartSec ?? 0.001);
+            video.currentTime = Math.max(0.001, trimStartSec ?? 0.001);
           } catch { /* ignore */ }
           onReady();
         };
@@ -130,7 +130,21 @@ async function preloadMediaSequence(items: MediaSequenceItem[]): Promise<Map<str
         }
       }
     });
-  });
+
+  const promises: Promise<void>[] = [];
+  for (const item of items) {
+    promises.push(loadSingleAsset(item.id, item.type, item.url, item.trimStartSec));
+    if (item.pipOverlay?.enabled && item.pipOverlay.mediaUrl) {
+      promises.push(
+        loadSingleAsset(
+          `pip_${item.id}`,
+          item.pipOverlay.mediaType,
+          item.pipOverlay.mediaUrl,
+          item.pipOverlay.trimStartSec
+        )
+      );
+    }
+  }
 
   await Promise.all(promises);
   return loadedMap;
@@ -451,6 +465,9 @@ export async function exportLyricalVideoMP4(
     // Determine active background item for current timeSec using robust sequencer engine
     let activeFrameBg = bgMedia;
     let nextFrameBg = null;
+    let activePipBg: HTMLImageElement | HTMLVideoElement | null = null;
+    let activeTimeInScene = 0;
+    let activeSceneDuration = 5;
     let transitionProgress = 0;
     let activeItemObj: MediaSequenceItem | null = null;
     let nextItemObj: MediaSequenceItem | null = null;
@@ -466,33 +483,46 @@ export async function exportLyricalVideoMP4(
 
       if (sceneInfo) {
         activeItemObj = sceneInfo.activeItem;
+        activeTimeInScene = sceneInfo.timeInScene;
+        activeSceneDuration = activeItemObj.durationSec || 5;
         activeFrameBg = loadedSequenceMap.get(activeItemObj.id) || bgMedia;
         transitionProgress = sceneInfo.transitionProgress;
         transitionType = sceneInfo.transitionType;
+
+        if (activeItemObj.pipOverlay?.enabled) {
+          activePipBg = loadedSequenceMap.get(`pip_${activeItemObj.id}`) || null;
+        }
 
         if (sceneInfo.isInTransition && sceneInfo.nextItem) {
           nextItemObj = sceneInfo.nextItem;
           nextFrameBg = loadedSequenceMap.get(nextItemObj.id) || null;
         }
 
-        // Frame-accurate video seeking
+        // Frame-accurate video seeking (primary, transitioning, and PiP overlay)
         const seekTasks: Promise<void>[] = [];
         if (activeFrameBg instanceof HTMLVideoElement && activeFrameBg.duration > 0) {
           const targetTime = calculateVideoTime(
-            activeItemObj, 
-            sceneInfo.timeInSceneContinuous, 
-            activeFrameBg.duration, 
+            activeItemObj,
+            sceneInfo.timeInSceneContinuous,
+            activeFrameBg.duration,
             sceneInfo.incomingTransitionDuration
           );
           seekTasks.push(seekVideoToTime(activeFrameBg, targetTime));
         }
 
+        if (activePipBg instanceof HTMLVideoElement && activePipBg.duration > 0 && activeItemObj.pipOverlay) {
+          const startOff = Math.max(0, activeItemObj.pipOverlay.startOffsetSec ?? 0);
+          const relT = Math.max(0, activeTimeInScene - startOff);
+          const pipTarget = ((activeItemObj.pipOverlay.trimStartSec ?? 0) + relT) % activePipBg.duration;
+          seekTasks.push(seekVideoToTime(activePipBg, pipTarget));
+        }
+
         if (nextFrameBg instanceof HTMLVideoElement && nextFrameBg.duration > 0 && nextItemObj) {
           const incomingTransDur = activeItemObj?.transitionDurationSec ?? (style.sequenceTransitionDuration ?? 0.8);
           const nextTargetTime = calculateVideoTime(
-            nextItemObj, 
-            transitionProgress * incomingTransDur, 
-            nextFrameBg.duration, 
+            nextItemObj,
+            transitionProgress * incomingTransDur,
+            nextFrameBg.duration,
             incomingTransDur
           );
           seekTasks.push(seekVideoToTime(nextFrameBg, nextTargetTime));
@@ -521,7 +551,12 @@ export async function exportLyricalVideoMP4(
       transitionProgress,
       activeItemObj?.transform,
       nextItemObj?.transform,
-      transitionType
+      transitionType,
+      activePipBg,
+      activeItemObj?.pipOverlay || null,
+      activeTimeInScene,
+      activeSceneDuration,
+      activeItemObj?.colorLook
     );
 
     const timestampMicroseconds = Math.round(localFrameTimeSec * 1_000_000);

@@ -64,11 +64,20 @@ export const AudioFadesPanel: React.FC<AudioFadesPanelProps> = ({
     }));
   };
 
-  const applyReelRangePreset = (lenSec: number | null) => {
+  const applyReelRangePreset = (lenSec: number | 'custom' | null) => {
     if (lenSec === null) {
       onUpdateStyle((prev) => ({
         ...prev,
         clipRange: { enabled: false, startSec: 0, endSec: safeDuration },
+      }));
+      return;
+    }
+    if (lenSec === 'custom') {
+      const start = win.isClipped ? win.startSec : Number((safeDuration * 0.1).toFixed(1));
+      const end = win.isClipped ? win.endSec : Number(Math.max(start + 2, safeDuration * 0.8).toFixed(1));
+      onUpdateStyle((prev) => ({
+        ...prev,
+        clipRange: { enabled: true, startSec: start, endSec: Math.min(safeDuration, end) },
       }));
       return;
     }
@@ -77,6 +86,20 @@ export const AudioFadesPanel: React.FC<AudioFadesPanelProps> = ({
     onUpdateStyle((prev) => ({
       ...prev,
       clipRange: { enabled: true, startSec: Number(start.toFixed(1)), endSec: Number(end.toFixed(1)) },
+    }));
+  };
+
+  const slideRangeStart = (newStart: number) => {
+    const span = Math.max(1, win.durationSec);
+    const clampedStart = Math.max(0, Math.min(Math.max(0, safeDuration - span), newStart));
+    const clampedEnd = Math.min(safeDuration, clampedStart + span);
+    onUpdateStyle((prev) => ({
+      ...prev,
+      clipRange: {
+        enabled: true,
+        startSec: Number(clampedStart.toFixed(1)),
+        endSec: Number(clampedEnd.toFixed(1)),
+      },
     }));
   };
 
@@ -265,17 +288,23 @@ export const AudioFadesPanel: React.FC<AudioFadesPanelProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-5 gap-1.5">
           {([
             { label: 'Full', sec: null },
             { label: '15s', sec: 15 },
             { label: '30s', sec: 30 },
             { label: '60s', sec: 60 },
+            { label: 'Trim', sec: 'custom' },
           ] as const).map((opt) => {
-            const disabled = opt.sec !== null && safeDuration < opt.sec + 0.5;
+            const disabled = typeof opt.sec === 'number' && safeDuration < opt.sec + 0.5;
             const active =
               opt.sec === null
                 ? !win.isClipped
+                : opt.sec === 'custom'
+                ? win.isClipped &&
+                  Math.abs(win.durationSec - 15) >= 0.8 &&
+                  Math.abs(win.durationSec - 30) >= 0.8 &&
+                  Math.abs(win.durationSec - 60) >= 0.8
                 : win.isClipped && Math.abs(win.durationSec - opt.sec) < 0.8;
             return (
               <button
@@ -296,34 +325,56 @@ export const AudioFadesPanel: React.FC<AudioFadesPanelProps> = ({
         </div>
 
         {win.isClipped && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <div>
-              <div className="flex justify-between text-[11px] mb-0.5">
-                <span className="text-[var(--md-sys-color-on-surface-variant)]">Start</span>
-                <span className="font-mono tabular-nums">{fmtSec(win.startSec)}</span>
+          <div className="space-y-2.5 pt-1">
+            {safeDuration - win.durationSec > 0.4 && (
+              <div>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-[var(--md-sys-color-on-surface-variant)]">
+                    Slide {win.durationSec.toFixed(1)}s Window
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--md-sys-color-primary)]">
+                    {fmtSec(win.startSec)} – {fmtSec(win.endSec)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0.1, Number((safeDuration - win.durationSec).toFixed(1)))}
+                  step={0.1}
+                  value={win.startSec}
+                  onChange={(e) => slideRangeStart(Number(e.target.value))}
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, safeDuration - 2)}
-                step={0.5}
-                value={win.startSec}
-                onChange={(e) => updateRangeEdge('startSec', Number(e.target.value))}
-              />
-            </div>
-            <div>
-              <div className="flex justify-between text-[11px] mb-0.5">
-                <span className="text-[var(--md-sys-color-on-surface-variant)]">End</span>
-                <span className="font-mono tabular-nums">{fmtSec(win.endSec)}</span>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-[var(--md-sys-color-on-surface-variant)]">Start</span>
+                  <span className="font-mono tabular-nums">{fmtSec(win.startSec)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, safeDuration - 1)}
+                  step={0.1}
+                  value={win.startSec}
+                  onChange={(e) => updateRangeEdge('startSec', Number(e.target.value))}
+                />
               </div>
-              <input
-                type="range"
-                min={Math.min(safeDuration, win.startSec + 2)}
-                max={safeDuration}
-                step={0.5}
-                value={win.endSec}
-                onChange={(e) => updateRangeEdge('endSec', Number(e.target.value))}
-              />
+              <div>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-[var(--md-sys-color-on-surface-variant)]">End</span>
+                  <span className="font-mono tabular-nums">{fmtSec(win.endSec)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={Math.min(safeDuration, win.startSec + 1)}
+                  max={safeDuration}
+                  step={0.1}
+                  value={win.endSec}
+                  onChange={(e) => updateRangeEdge('endSec', Number(e.target.value))}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -388,6 +439,10 @@ export const AudioFadesPanel: React.FC<AudioFadesPanelProps> = ({
             >
               <option value="crossfade">Crossfade Dissolve</option>
               <option value="blur-dissolve">Blur Dissolve</option>
+              <option value="slide-left">Slide Left</option>
+              <option value="zoom-blur">Zoom Blur</option>
+              <option value="wipe-right">Wipe Reveal</option>
+              <option value="flash-cut">Flash Cut</option>
               <option value="fade-black">Dip to Black</option>
               <option value="instant-cut">Instant Hard Cut</option>
             </select>

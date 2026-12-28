@@ -30,8 +30,8 @@ export function registerStudioBridge(handlers: StudioBridgeHandlers): OmlilaStud
   const metadata = {
     id: 'video-studio',
     name: 'Omlila Lyrical Video Studio',
-    version: '1.0.0',
-    description: 'Client-side 4K lyrical video creator with WebCodecs export & canvas animation',
+    version: '2.0.0',
+    description: 'Client-side 4K video studio with PiP/split-screen compositing, color looks, WebCodecs MP4 export, and W3C WebMCP tools',
     capabilities: [
       'canvas-preview',
       'mp4-webcodecs-export',
@@ -39,6 +39,9 @@ export function registerStudioBridge(handlers: StudioBridgeHandlers): OmlilaStud
       'audio-beat-detection',
       'multi-aspect-ratio',
       'styling-presets',
+      'picture-in-picture',
+      'color-looks',
+      'webmcp-ready',
     ],
   };
 
@@ -113,7 +116,8 @@ export function registerStudioBridge(handlers: StudioBridgeHandlers): OmlilaStud
 
     captureCanvasFrame: (options = {}) => {
       const { format = 'png', quality = 0.95 } = options;
-      const canvas = document.querySelector('canvas') as HTMLCanvasElement | null;
+      const canvas = (document.querySelector('canvas[data-studio-preview-canvas="true"]') ||
+        document.querySelector('canvas')) as HTMLCanvasElement | null;
       if (!canvas) {
         throw new Error('Canvas element not found in DOM');
       }

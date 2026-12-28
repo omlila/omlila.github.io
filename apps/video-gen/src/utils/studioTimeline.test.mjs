@@ -11,6 +11,8 @@ import {
   groupLyricsIntoReelCaptions,
   splitCaptionSmartly,
   splitMediaItemAtTime,
+  snapClipWindowToPoint,
+  updateClipRangeByDrag,
 } from './studioTimeline.ts';
 
 test('getEffectiveTimeWindow returns full track when clipRange is disabled', () => {
@@ -146,4 +148,38 @@ test('estimateExportBytes and formatEstimatedSize estimate MP4 sizes accurately'
   assert.equal(formatEstimatedSize(bytes), '~29 MB');
   assert.equal(formatEstimatedSize(640 * 1024), '~640 KB');
   assert.equal(formatEstimatedSize(0), '');
+});
+
+test('updateClipRangeByDrag adjusts start, end, and slides fixed-duration window cleanly', () => {
+  // Slide 15s window forward by 8s inside a 60s track
+  const slid = updateClipRangeByDrag({ startSec: 0, endSec: 15 }, 'move', 8, 60);
+  assert.deepEqual(slid, { enabled: true, startSec: 8, endSec: 23 });
+
+  // Sliding past end clamps cleanly while preserving exact 15s duration
+  const clampedRight = updateClipRangeByDrag({ startSec: 10, endSec: 25 }, 'move', 90, 60);
+  assert.deepEqual(clampedRight, { enabled: true, startSec: 45, endSec: 60 });
+
+  // Dragging start edge right clamps at endSec - minDurationSec
+  const startDragged = updateClipRangeByDrag({ startSec: 5, endSec: 20 }, 'start', 18, 60, 2);
+  assert.deepEqual(startDragged, { enabled: true, startSec: 18, endSec: 20 });
+
+  // Dragging end edge left clamps at startSec + minDurationSec
+  const endDragged = updateClipRangeByDrag({ startSec: 10, endSec: 25 }, 'end', -20, 60, 2);
+  assert.deepEqual(endDragged, { enabled: true, startSec: 10, endSec: 12 });
+});
+
+test('snapClipWindowToPoint jumps window start to marked point while preserving duration', () => {
+  // Already clipped to 15s -> clicking marker at 22s snaps window to 22s..37s
+  const snapped = snapClipWindowToPoint(22, { enabled: true, startSec: 0, endSec: 15 }, 60, 15);
+  assert.deepEqual(snapped, { enabled: true, startSec: 22, endSec: 37 });
+
+  // Clicking near end of 60s track clamps cleanly to 45s..60s (preserving 15s)
+  const nearEnd = snapClipWindowToPoint(55, { enabled: true, startSec: 0, endSec: 15 }, 60, 15);
+  assert.deepEqual(nearEnd, { enabled: true, startSec: 45, endSec: 60 });
+
+  // Clicking marker while in Full mode creates a clipped window from that point
+  const fromFull = snapClipWindowToPoint(4, { enabled: false, startSec: 0, endSec: 24 }, 24, 15);
+  assert.equal(fromFull.enabled, true);
+  assert.equal(fromFull.startSec, 4);
+  assert.equal(fromFull.endSec, 19);
 });
