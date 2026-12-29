@@ -5,10 +5,37 @@ import type {
   BackgroundTransformConfig,
   SceneTransitionType,
   PipOverlayConfig,
+  PipBlendMode,
   ColorLookPreset,
 } from '../types';
 import { calculateFadeMultiplier, calculateTitleCardState, getEffectiveTimeWindow } from './studioTimeline';
 import { calculatePipFrameGeometry, getColorLookFilter } from './visualEffects';
+
+let cachedPipScratchCanvas: HTMLCanvasElement | null = null;
+
+function getPipScratchCanvas(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
+  const safeW = Math.max(2, Math.ceil(w));
+  const safeH = Math.max(2, Math.ceil(h));
+  if (!cachedPipScratchCanvas) {
+    cachedPipScratchCanvas = document.createElement('canvas');
+  }
+  if (cachedPipScratchCanvas.width !== safeW || cachedPipScratchCanvas.height !== safeH) {
+    cachedPipScratchCanvas.width = safeW;
+    cachedPipScratchCanvas.height = safeH;
+  }
+  const sCtx = cachedPipScratchCanvas.getContext('2d');
+  if (!sCtx) return null;
+  sCtx.clearRect(0, 0, safeW, safeH);
+  return { canvas: cachedPipScratchCanvas, ctx: sCtx };
+}
+
+function mapPipCompositeOp(blendMode?: PipBlendMode): GlobalCompositeOperation {
+  if (blendMode === 'screen') return 'screen';
+  if (blendMode === 'lighten') return 'lighten';
+  if (blendMode === 'overlay') return 'overlay';
+  return 'source-over';
+}
 
 /**
  * OpenReel-inspired Easing Functions for High-Quality Keyframe Animations.
@@ -69,13 +96,14 @@ export function renderLyricFrame(
       ? calculatePipFrameGeometry(width, height, pipConfig, timeInSceneSec, sceneDurationSec)
       : null;
 
-  // Helper to cover-fit any media neatly inside an arbitrary target rectangle
+  // Helper to cover-fit any media neatly inside an arbitrary target rectangle on any 2D context
   const drawMediaInRect = (
     media: HTMLImageElement | HTMLVideoElement,
     rect: { x: number; y: number; w: number; h: number },
     globalAlpha: number = 1.0,
     customTransform?: BackgroundTransformConfig,
-    extraFilter: string = ''
+    extraFilter: string = '',
+    targetCtx: CanvasRenderingContext2D = ctx
   ) => {
     const mediaWidth = (media as any).videoWidth || media.width || rect.w;
     const mediaHeight = (media as any).videoHeight || media.height || rect.h;
@@ -90,14 +118,14 @@ export function renderLyricFrame(
 
     scale *= bgScaleMulti;
 
-    ctx.save();
+    targetCtx.save();
     if (globalAlpha < 1.0) {
-      ctx.globalAlpha = Math.max(0, Math.min(1, globalAlpha));
+      targetCtx.globalAlpha = Math.max(0, Math.min(1, globalAlpha));
     }
 
     const combinedFilter = [colorLookFilter, extraFilter].filter(Boolean).join(' ');
     if (combinedFilter) {
-      ctx.filter = combinedFilter;
+      targetCtx.filter = combinedFilter;
     }
 
     const isStillImage = !(media instanceof HTMLVideoElement);
@@ -107,8 +135,10 @@ export function renderLyricFrame(
       scale *= minOverscan + zoomCycle * 0.12;
     }
 
-    const drawWidth = Math.round(mediaWidth * scale);
-    const drawHeight = Math.round(mediaHeight * scale);
+    const drawWidth =
+      bgFitMode === 'cover' ? Math.ceil(mediaWidth * scale) + 2 : Math.round(mediaWidth * scale);
+    const drawHeight =
+      bgFitMode === 'cover' ? Math.ceil(mediaHeight * scale) + 2 : Math.round(mediaHeight * scale);
 
     let offsetX = rect.x + (rect.w - drawWidth) / 2 + rect.w * ((transformToUse?.offsetXPercent ?? 0) / 100);
     let offsetY = rect.y + (rect.h - drawHeight) / 2 + rect.h * ((transformToUse?.offsetYPercent ?? 0) / 100);
@@ -127,29 +157,32 @@ export function renderLyricFrame(
       }
     }
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    targetCtx.imageSmoothingEnabled = true;
+    targetCtx.imageSmoothingQuality = 'high';
     try {
-      ctx.drawImage(media, Math.round(offsetX), Math.round(offsetY), drawWidth, drawHeight);
+      targetCtx.drawImage(media, Math.round(offsetX), Math.round(offsetY), drawWidth, drawHeight);
     } catch { /* video element seeking frame safety */ }
-    ctx.restore();
+    targetCtx.restore();
   };
 
-  // Helper for drawing primary media (clips to primaryRect cleanly in Split-Screen layouts)
+  // Helper for drawing primary media (in hard split, extends 2px past seam under Scene 2 so border=0 never shows a 1px dark hairline)
   const drawMediaLayer = (
     media: HTMLImageElement | HTMLVideoElement,
     globalAlpha: number = 1.0,
     customTransform?: BackgroundTransformConfig,
     extraFilter: string = ''
   ) => {
-    const targetRect =
-      pipGeom && pipGeom.visible && pipGeom.isSplit
-        ? pipGeom.primaryRect
-        : { x: 0, y: 0, w: width, h: height };
-    if (pipGeom && pipGeom.visible && pipGeom.isSplit) {
+    const isHardSplit = Boolean(pipGeom && pipGeom.visible && pipGeom.isSplit && pipGeom.featherPx <= 0);
+    const targetRect = isHardSplit && pipGeom ? pipGeom.primaryRect : { x: 0, y: 0, w: width, h: height };
+    if (isHardSplit) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(targetRect.x, targetRect.y, targetRect.w, targetRect.h);
+      ctx.rect(
+        targetRect.x,
+        targetRect.y,
+        Math.min(width - targetRect.x, targetRect.w + 2),
+        Math.min(height - targetRect.y, targetRect.h + 2)
+      );
       ctx.clip();
       drawMediaInRect(media, targetRect, globalAlpha, customTransform, extraFilter);
       ctx.restore();
@@ -308,71 +341,187 @@ export function renderLyricFrame(
   // 1B. Picture-in-Picture / Split-Screen / Circle Reaction / Double Exposure Dual-Scene Layer
   if (pipElement && pipGeom && pipGeom.visible && pipGeom.alpha > 0.01) {
     const r = pipGeom.overlayRect;
+    const compositeOp = mapPipCompositeOp(pipGeom.blendMode);
     ctx.save();
 
     if (pipGeom.isDoubleExposure) {
-      ctx.globalCompositeOperation = 'screen';
+      ctx.globalCompositeOperation = compositeOp;
       drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
     } else if (pipGeom.isSplit) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(r.x, r.y, r.w, r.h);
-      ctx.clip();
-      drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
-      ctx.restore();
+      if (pipGeom.featherPx > 0) {
+        // Soft feathered split seam: Scene 2 melts smoothly into Scene 1 across the divider
+        const isLR = pipConfig?.layout === 'split-lr';
+        const feather = Math.min(
+          pipGeom.featherPx * 1.6,
+          isLR ? Math.min(r.w, width - r.w) * 0.85 : Math.min(r.h, height - r.h) * 0.85
+        );
+        const drawRect = isLR
+          ? { x: Math.max(0, r.x - feather), y: 0, w: Math.min(width, r.w + feather), h: height }
+          : { x: 0, y: Math.max(0, r.y - feather), w: width, h: Math.min(height, r.h + feather) };
+        const scratch = getPipScratchCanvas(drawRect.w, drawRect.h);
+        if (scratch) {
+          drawMediaInRect(
+            pipElement,
+            { x: 0, y: 0, w: drawRect.w, h: drawRect.h },
+            1.0,
+            { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' },
+            '',
+            scratch.ctx
+          );
+          scratch.ctx.save();
+          scratch.ctx.globalCompositeOperation = 'destination-in';
+          const grad = isLR
+            ? scratch.ctx.createLinearGradient(0, 0, Math.min(drawRect.w, feather * 2), 0)
+            : scratch.ctx.createLinearGradient(0, 0, 0, Math.min(drawRect.h, feather * 2));
+          grad.addColorStop(0, 'rgba(0,0,0,0)');
+          grad.addColorStop(1, 'rgba(0,0,0,1)');
+          scratch.ctx.fillStyle = grad;
+          scratch.ctx.fillRect(0, 0, drawRect.w, drawRect.h);
+          scratch.ctx.restore();
 
-      if (pipGeom.dividerLine && pipGeom.borderWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = pipGeom.alpha;
+          ctx.globalCompositeOperation = compositeOp;
+          ctx.drawImage(scratch.canvas, Math.round(drawRect.x), Math.round(drawRect.y));
+          ctx.restore();
+        }
+      } else {
         ctx.save();
-        ctx.globalAlpha = pipGeom.alpha * 0.9;
-        ctx.strokeStyle = pipGeom.borderColor;
-        ctx.lineWidth = pipGeom.borderWidth;
+        ctx.globalCompositeOperation = compositeOp;
         ctx.beginPath();
-        ctx.moveTo(pipGeom.dividerLine.x1, pipGeom.dividerLine.y1);
-        ctx.lineTo(pipGeom.dividerLine.x2, pipGeom.dividerLine.y2);
-        ctx.stroke();
+        ctx.rect(r.x, r.y, r.w, r.h);
+        ctx.clip();
+        drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
         ctx.restore();
+
+        if (pipGeom.dividerLine && pipGeom.borderWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = pipGeom.alpha * 0.92;
+          ctx.strokeStyle = pipGeom.borderColor;
+          ctx.lineWidth = pipGeom.borderWidth;
+          ctx.beginPath();
+          ctx.moveTo(pipGeom.dividerLine.x1, pipGeom.dividerLine.y1);
+          ctx.lineTo(pipGeom.dividerLine.x2, pipGeom.dividerLine.y2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     } else {
-      // Corner PiP or Circle Bubble with smooth pop/slide animation, soft drop shadow, clip, and border
+      // Corner PiP or Circle Bubble with optional shadow, edge feather dissolve, blend mode, and crisp border
       const cx = r.x + r.w / 2;
       const cy = r.y + r.h / 2 + pipGeom.slideOffsetY;
       ctx.translate(cx, cy);
       ctx.scale(pipGeom.scale, pipGeom.scale);
       ctx.translate(-cx, -cy);
 
-      // Soft depth shadow behind inset
-      ctx.save();
-      ctx.globalAlpha = pipGeom.alpha * 0.65;
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
-      ctx.shadowBlur = Math.round(28 * (width / 1080));
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.round(10 * (width / 1080));
-      ctx.fillStyle = '#000000';
-      ctx.beginPath();
-      if (pipGeom.isCircle) {
-        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, Math.PI * 2);
-      } else {
-        ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+      // Optional soft drop shadow behind inset frame (inset caster by 2px so black fill NEVER bleeds as a 1px border when borderWidth=0)
+      if (pipGeom.shadowEnabled && pipGeom.featherPx === 0) {
+        const inset = Math.max(2, Math.round(2 * (width / 1080)));
+        ctx.save();
+        ctx.globalAlpha = pipGeom.alpha * 0.65;
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+        ctx.shadowBlur = Math.round(28 * (width / 1080));
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = Math.round(10 * (width / 1080));
+        ctx.fillStyle = '#000000';
+        ctx.beginPath();
+        if (pipGeom.isCircle) {
+          ctx.arc(r.x + r.w / 2, r.y + r.h / 2, Math.max(1, r.w / 2 - inset), 0, Math.PI * 2);
+        } else {
+          ctx.roundRect(
+            r.x + inset,
+            r.y + inset,
+            Math.max(2, r.w - inset * 2),
+            Math.max(2, r.h - inset * 2),
+            Math.max(0, pipGeom.radius - inset)
+          );
+        }
+        ctx.fill();
+        ctx.restore();
       }
-      ctx.fill();
-      ctx.restore();
 
-      // Clipped media inset
-      ctx.save();
-      ctx.beginPath();
-      if (pipGeom.isCircle) {
-        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, Math.PI * 2);
+      if (pipGeom.featherPx > 0) {
+        // Feathered edge blend via GPU-accelerated offscreen alpha mask so Scene 2 melts cleanly over Scene 1
+        const scratch = getPipScratchCanvas(r.w, r.h);
+        if (scratch) {
+          const sCtx = scratch.ctx;
+          sCtx.save();
+          sCtx.beginPath();
+          if (pipGeom.isCircle) {
+            sCtx.arc(r.w / 2, r.h / 2, r.w / 2, 0, Math.PI * 2);
+          } else {
+            sCtx.roundRect(0, 0, r.w, r.h, pipGeom.radius);
+          }
+          sCtx.clip();
+          drawMediaInRect(
+            pipElement,
+            { x: 0, y: 0, w: r.w, h: r.h },
+            1.0,
+            { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' },
+            '',
+            sCtx
+          );
+          sCtx.restore();
+
+          // Apply smooth edge feather mask using destination-in
+          sCtx.save();
+          sCtx.globalCompositeOperation = 'destination-in';
+          if (pipGeom.isCircle) {
+            const rad = r.w / 2;
+            const innerR = Math.max(0, rad - Math.min(rad * 0.85, pipGeom.featherPx));
+            const rGrad = sCtx.createRadialGradient(rad, rad, innerR, rad, rad, rad);
+            rGrad.addColorStop(0, 'rgba(0,0,0,1)');
+            rGrad.addColorStop(1, 'rgba(0,0,0,0)');
+            sCtx.fillStyle = rGrad;
+            sCtx.fillRect(0, 0, r.w, r.h);
+          } else {
+            const fx = Math.min(0.45, pipGeom.featherPx / Math.max(1, r.w));
+            const fy = Math.min(0.45, pipGeom.featherPx / Math.max(1, r.h));
+
+            const hGrad = sCtx.createLinearGradient(0, 0, r.w, 0);
+            hGrad.addColorStop(0, 'rgba(0,0,0,0)');
+            hGrad.addColorStop(fx, 'rgba(0,0,0,1)');
+            hGrad.addColorStop(1 - fx, 'rgba(0,0,0,1)');
+            hGrad.addColorStop(1, 'rgba(0,0,0,0)');
+            sCtx.fillStyle = hGrad;
+            sCtx.fillRect(0, 0, r.w, r.h);
+
+            const vGrad = sCtx.createLinearGradient(0, 0, 0, r.h);
+            vGrad.addColorStop(0, 'rgba(0,0,0,0)');
+            vGrad.addColorStop(fy, 'rgba(0,0,0,1)');
+            vGrad.addColorStop(1 - fy, 'rgba(0,0,0,1)');
+            vGrad.addColorStop(1, 'rgba(0,0,0,0)');
+            sCtx.fillStyle = vGrad;
+            sCtx.fillRect(0, 0, r.w, r.h);
+          }
+          sCtx.restore();
+
+          ctx.save();
+          ctx.globalAlpha = pipGeom.alpha;
+          ctx.globalCompositeOperation = compositeOp;
+          ctx.drawImage(scratch.canvas, Math.round(r.x), Math.round(r.y));
+          ctx.restore();
+        }
       } else {
-        ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+        // Crisp clipped media inset
+        ctx.save();
+        ctx.globalCompositeOperation = compositeOp;
+        ctx.beginPath();
+        if (pipGeom.isCircle) {
+          ctx.arc(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, 0, Math.PI * 2);
+        } else {
+          ctx.roundRect(r.x, r.y, r.w, r.h, pipGeom.radius);
+        }
+        ctx.clip();
+        drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
+        ctx.restore();
       }
-      ctx.clip();
-      drawMediaInRect(pipElement, r, pipGeom.alpha, { scale: 1, offsetXPercent: 0, offsetYPercent: 0, fitMode: 'cover' });
-      ctx.restore();
 
-      // Crisp inset frame border
+      // Crisp inset frame border (only when borderWidth > 0 and not fully feathered out)
       if (pipGeom.borderWidth > 0) {
         ctx.save();
-        ctx.globalAlpha = pipGeom.alpha;
+        const featherSoften = pipGeom.featherPx > 0 ? Math.max(0.2, 1 - pipGeom.featherPx / 120) : 1;
+        ctx.globalAlpha = pipGeom.alpha * featherSoften;
         ctx.strokeStyle = pipGeom.borderColor;
         ctx.lineWidth = pipGeom.borderWidth;
         ctx.beginPath();

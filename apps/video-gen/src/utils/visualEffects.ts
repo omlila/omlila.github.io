@@ -1,4 +1,4 @@
-import type { ColorLookPreset, PipLayoutPreset, PipOverlayConfig } from '../types/index.ts';
+import type { ColorLookPreset, PipBlendMode, PipLayoutPreset, PipOverlayConfig } from '../types/index.ts';
 
 export interface ColorLookMeta {
   id: ColorLookPreset;
@@ -86,6 +86,77 @@ export function getColorLookFilter(
   return COLOR_LOOK_PRESETS.find((p) => p.id === effective)?.filter || '';
 }
 
+export interface PipStylePresetDef {
+  id: 'clean-frame' | 'soft-blend' | 'dreamy-glow' | 'frameless';
+  label: string;
+  shortDesc: string;
+  patch: Partial<PipOverlayConfig>;
+}
+
+export const PIP_STYLE_PRESETS: PipStylePresetDef[] = [
+  {
+    id: 'clean-frame',
+    label: 'Clean Frame',
+    shortDesc: 'Crisp border + shadow',
+    patch: {
+      borderWidthPx: 3,
+      borderColor: '#ffffff',
+      borderRadiusPx: 18,
+      shadowEnabled: true,
+      edgeFeatherPx: 0,
+      blendMode: 'normal',
+      opacity: 1.0,
+      fadeInSec: 0.6,
+      fadeOutSec: 0.5,
+    },
+  },
+  {
+    id: 'soft-blend',
+    label: 'Soft Blend',
+    shortDesc: 'Feathered edge dissolve',
+    patch: {
+      borderWidthPx: 0,
+      borderRadiusPx: 24,
+      shadowEnabled: false,
+      edgeFeatherPx: 42,
+      blendMode: 'normal',
+      opacity: 0.94,
+      fadeInSec: 1.2,
+      fadeOutSec: 1.0,
+    },
+  },
+  {
+    id: 'dreamy-glow',
+    label: 'Dreamy Glow',
+    shortDesc: 'Screen light blend',
+    patch: {
+      borderWidthPx: 0,
+      borderRadiusPx: 28,
+      shadowEnabled: false,
+      edgeFeatherPx: 52,
+      blendMode: 'screen',
+      opacity: 0.85,
+      fadeInSec: 1.5,
+      fadeOutSec: 1.2,
+    },
+  },
+  {
+    id: 'frameless',
+    label: 'Frameless',
+    shortDesc: 'No border, clean cut',
+    patch: {
+      borderWidthPx: 0,
+      borderRadiusPx: 14,
+      shadowEnabled: true,
+      edgeFeatherPx: 0,
+      blendMode: 'normal',
+      opacity: 1.0,
+      fadeInSec: 0.4,
+      fadeOutSec: 0.4,
+    },
+  },
+];
+
 export interface RectBox {
   x: number;
   y: number;
@@ -107,6 +178,9 @@ export interface PipFrameGeometry {
   slideOffsetY: number;
   borderWidth: number;
   borderColor: string;
+  featherPx: number;
+  blendMode: PipBlendMode;
+  shadowEnabled: boolean;
 }
 
 /**
@@ -134,6 +208,9 @@ export function calculatePipFrameGeometry(
     slideOffsetY: 0,
     borderWidth: 0,
     borderColor: '#ffffff',
+    featherPx: 0,
+    blendMode: 'normal',
+    shadowEnabled: false,
   };
 
   if (!pip || !pip.enabled || !pip.mediaUrl) return hidden;
@@ -152,17 +229,42 @@ export function calculatePipFrameGeometry(
   const activeSpan = Math.max(0.2, endOff - startOff);
   const elapsed = timeInSceneSec - startOff;
   const remaining = endOff - timeInSceneSec;
-  const enterDur = Math.min(0.35, activeSpan * 0.25);
-  const exitDur = Math.min(0.35, activeSpan * 0.25);
   const isFullSceneDual =
     pip.layout === 'split-lr' || pip.layout === 'split-tb' || pip.layout === 'double-exposure';
+
+  // Explicit smooth Fade In / Fade Out envelope (scales proportionally on short clips so it never jumps)
+  const hasExplicitFades =
+    (typeof pip.fadeInSec === 'number' && pip.fadeInSec > 0) ||
+    (typeof pip.fadeOutSec === 'number' && pip.fadeOutSec > 0);
+
+  let fadeEnvelope = 1.0;
+  if (hasExplicitFades) {
+    let fIn = Math.max(0, pip.fadeInSec ?? 0);
+    let fOut = Math.max(0, pip.fadeOutSec ?? 0);
+    if (fIn + fOut > activeSpan) {
+      const s = activeSpan / Math.max(0.01, fIn + fOut);
+      fIn *= s;
+      fOut *= s;
+    }
+    if (fIn > 0 && elapsed < fIn) {
+      const p = Math.max(0, Math.min(1, elapsed / fIn));
+      // Silky sine ease-in
+      fadeEnvelope = Math.min(fadeEnvelope, Math.sin((p * Math.PI) / 2));
+    }
+    if (fOut > 0 && remaining < fOut) {
+      const p = Math.max(0, Math.min(1, remaining / fOut));
+      fadeEnvelope = Math.min(fadeEnvelope, Math.sin((p * Math.PI) / 2));
+    }
+  }
+
+  const enterDur = Math.min(0.35, activeSpan * 0.25);
+  const exitDur = Math.min(0.35, activeSpan * 0.25);
 
   let animFactor = 1.0;
   if (pip.animation !== 'none') {
     const shouldAnimateEntry = startOff > 0 || !isFullSceneDual;
     if (shouldAnimateEntry && elapsed < enterDur && enterDur > 0) {
       const p = Math.max(0, Math.min(1, elapsed / enterDur));
-      // Smooth ease-out cubic
       animFactor = 1 - Math.pow(1 - p, 3);
     } else if (remaining < exitDur && exitDur > 0 && endOff < safeDur - 0.05) {
       const p = Math.max(0, Math.min(1, remaining / exitDur));
@@ -172,22 +274,34 @@ export function calculatePipFrameGeometry(
 
   const baseScale = canvasWidth / 1080;
   const baseOpacity = Math.max(0.1, Math.min(1, pip.opacity ?? (pip.layout === 'double-exposure' ? 0.55 : 1)));
-  // When an overlay starts immediately with the clip (startOff === 0), keep it clearly visible at t=0
-  // so selecting a clip in the storyboard immediately previews the full PiP/Split/Double-Exposure effect.
-  const entryAlphaFactor =
-    pip.animation === 'none'
-      ? 1
-      : startOff === 0 && (isFullSceneDual || pip.animation === 'pop')
-      ? 1
-      : startOff === 0
-      ? 0.72 + 0.28 * animFactor
-      : animFactor;
-  const alpha = Math.max(0, Math.min(1, baseOpacity * entryAlphaFactor));
+
+  let alphaFactor = 1.0;
+  if (hasExplicitFades) {
+    alphaFactor = fadeEnvelope;
+  } else {
+    alphaFactor =
+      pip.animation === 'none'
+        ? 1
+        : startOff === 0 && (isFullSceneDual || pip.animation === 'pop')
+        ? 1
+        : startOff === 0
+        ? 0.72 + 0.28 * animFactor
+        : animFactor;
+  }
+
+  const alpha = Math.max(0, Math.min(1, Number((baseOpacity * alphaFactor).toFixed(4))));
   const popScale = pip.animation === 'pop' ? (startOff === 0 ? 0.92 + 0.08 * animFactor : 0.84 + 0.16 * animFactor) : 1.0;
   const slideOffsetY = pip.animation === 'slide' ? (1 - animFactor) * (48 * baseScale) : 0;
 
   const borderWidth = Math.max(0, (pip.borderWidthPx ?? 4) * baseScale);
   const borderColor = pip.borderColor || 'rgba(255, 255, 255, 0.9)';
+  const featherPx = Math.max(0, Math.min(80, pip.edgeFeatherPx ?? 0)) * baseScale;
+  const blendMode: PipBlendMode =
+    pip.blendMode || (pip.layout === 'double-exposure' ? 'screen' : 'normal');
+  const shadowEnabled =
+    pip.shadowEnabled !== undefined
+      ? pip.shadowEnabled
+      : featherPx === 0 && blendMode === 'normal' && !isFullSceneDual;
 
   if (pip.layout === 'double-exposure') {
     return {
@@ -203,6 +317,9 @@ export function calculatePipFrameGeometry(
       slideOffsetY: 0,
       borderWidth: 0,
       borderColor,
+      featherPx: 0,
+      blendMode,
+      shadowEnabled: false,
     };
   }
 
@@ -221,8 +338,11 @@ export function calculatePipFrameGeometry(
       alpha,
       scale: 1,
       slideOffsetY: 0,
-      borderWidth: Math.max(2, Math.round(3 * baseScale)),
+      borderWidth: pip.borderWidthPx !== undefined ? Math.max(0, pip.borderWidthPx * baseScale) : Math.max(2, Math.round(3 * baseScale)),
       borderColor,
+      featherPx,
+      blendMode,
+      shadowEnabled: false,
     };
   }
 
@@ -241,8 +361,11 @@ export function calculatePipFrameGeometry(
       alpha,
       scale: 1,
       slideOffsetY: 0,
-      borderWidth: Math.max(2, Math.round(3 * baseScale)),
+      borderWidth: pip.borderWidthPx !== undefined ? Math.max(0, pip.borderWidthPx * baseScale) : Math.max(2, Math.round(3 * baseScale)),
       borderColor,
+      featherPx,
+      blendMode,
+      shadowEnabled: false,
     };
   }
 
@@ -269,6 +392,9 @@ export function calculatePipFrameGeometry(
       slideOffsetY,
       borderWidth,
       borderColor,
+      featherPx,
+      blendMode,
+      shadowEnabled,
     };
   }
 
@@ -307,6 +433,9 @@ export function calculatePipFrameGeometry(
     slideOffsetY,
     borderWidth,
     borderColor,
+    featherPx,
+    blendMode,
+    shadowEnabled,
   };
 }
 

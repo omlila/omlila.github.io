@@ -9,6 +9,8 @@ import {
   type PipDirectDragMode,
 } from '../utils/visualEffects';
 
+export type CanvasDragMode = 'text' | 'background' | 'pip';
+
 interface LyricCanvasRendererProps {
   lyrics: LyricLine[];
   currentTime: number;
@@ -20,6 +22,8 @@ interface LyricCanvasRendererProps {
   mediaItems?: MediaSequenceItem[];
   onUpdateMediaItems?: (items: MediaSequenceItem[]) => void;
   onRecordHistory?: () => void;
+  dragMode?: CanvasDragMode;
+  onDragModeChange?: (mode: CanvasDragMode) => void;
   className?: string;
   onStyleChange?: (newStyle: StyleConfig) => void;
   beatStrength?: number; // 0-1 from Web Audio beat detection
@@ -38,6 +42,8 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
   mediaItems = [],
   onUpdateMediaItems,
   onRecordHistory,
+  dragMode: controlledDragMode,
+  onDragModeChange,
   className = '',
   onStyleChange,
   beatStrength = 0,
@@ -379,13 +385,69 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
     );
   }, [lyrics, currentTime, duration, isPlaying, style, aspectRatio, targetDim, bgLoaded, mediaItems, beatStrength, bpm, watermarkImg]);
 
-  const [dragMode, setDragMode] = useState<'text' | 'background'>('text');
+  // Compute live geometry of active clip's PiP / Split Screen for direct-canvas drag & resize
+  const activePipState = useMemo(() => {
+    if (!mediaItems || mediaItems.length === 0) return null;
+    const sceneInfo = calculateSceneTransition(
+      currentTime,
+      mediaItems,
+      style.sequenceTransitionDuration ?? style.sequenceCrossfadeDuration ?? 0.8,
+      style.sequenceTransitionType ?? 'crossfade'
+    );
+    if (!sceneInfo?.activeItem) return null;
+    const activeItem = sceneInfo.activeItem;
+    const pip = activeItem.pipOverlay;
+    if (!pip || !pip.enabled) return null;
+    const geom = calculatePipFrameGeometry(
+      targetDim.width,
+      targetDim.height,
+      pip,
+      sceneInfo.timeInScene,
+      activeItem.durationSec || 5
+    );
+    if (!geom.visible || geom.isDoubleExposure) return null;
+    return { activeItem, pip, geom };
+  }, [
+    mediaItems,
+    currentTime,
+    style.sequenceTransitionDuration,
+    style.sequenceCrossfadeDuration,
+    style.sequenceTransitionType,
+    targetDim.width,
+    targetDim.height,
+  ]);
+
+  const hasActivePip = Boolean(activePipState);
+  const [internalDragMode, setInternalDragMode] = useState<CanvasDragMode>('text');
+  const prevHadPipRef = useRef(false);
+
+  // Automatically enter PiP mode when uncontrolled (controlled mode is managed cleanly by CanvasViewport)
+  useEffect(() => {
+    if (controlledDragMode !== undefined) return;
+    if (hasActivePip && !prevHadPipRef.current) {
+      setInternalDragMode('pip');
+    } else if (!hasActivePip && prevHadPipRef.current) {
+      setInternalDragMode((prev) => (prev === 'pip' ? 'text' : prev));
+    }
+    prevHadPipRef.current = hasActivePip;
+  }, [hasActivePip, controlledDragMode]);
+
+  const activeDragMode = controlledDragMode ?? internalDragMode;
+  const setDragMode = (next: CanvasDragMode) => {
+    setInternalDragMode(next);
+    onDragModeChange?.(next);
+  };
+
+  const effectiveDragMode: CanvasDragMode =
+    activeDragMode === 'pip' && !hasActivePip ? 'text' : activeDragMode;
 
   const updatePositionFromEvent = (e: React.PointerEvent<HTMLCanvasElement>, isStart: boolean = false) => {
     if (!onStyleChange) return;
+    // Strict lock: never disturb lyrics or background when in PiP mode
+    if (effectiveDragMode === 'pip') return;
     
     // For background panning, we want relative movement rather than absolute positioning
-    if (dragMode === 'background') {
+    if (effectiveDragMode === 'background') {
       if (isStart) return; // Don't jump on click, only move on drag
       
       const rect = e.currentTarget.getBoundingClientRect();
@@ -446,7 +508,9 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!onStyleChange) return;
-    if (dragMode === 'text' && style.showLyrics === false) return;
+    // Never move lyrics or background when in PiP mode
+    if (effectiveDragMode === 'pip') return;
+    if (effectiveDragMode === 'text' && style.showLyrics === false) return;
     
     setIsDragging(true);
     try {
@@ -456,7 +520,7 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDragging || !onStyleChange) return;
+    if (!isDragging || !onStyleChange || effectiveDragMode === 'pip') return;
     updatePositionFromEvent(e, false);
   };
 
@@ -472,7 +536,7 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
     if (!canvas || !onStyleChange) return;
 
     const handleWheelNative = (e: WheelEvent) => {
-      if (dragMode !== 'background') return;
+      if (effectiveDragMode !== 'background') return;
       
       e.preventDefault();
       // Logic for scaling is handled by React's synthetic onWheel handler
@@ -480,10 +544,10 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
 
     canvas.addEventListener('wheel', handleWheelNative, { passive: false });
     return () => canvas.removeEventListener('wheel', handleWheelNative);
-  }, [dragMode, style, onStyleChange]);
+  }, [effectiveDragMode, style, onStyleChange]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!onStyleChange || dragMode !== 'background') return;
+    if (!onStyleChange || effectiveDragMode !== 'background') return;
     
     // Determine zoom direction
     const zoomDelta = e.deltaY > 0 ? -0.1 : 0.1;
@@ -529,38 +593,6 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
       pipDragCleanupRef.current?.();
     };
   }, []);
-
-  // Compute live geometry of active clip's PiP / Split Screen for direct-canvas drag & resize
-  const activePipState = useMemo(() => {
-    if (!mediaItems || mediaItems.length === 0) return null;
-    const sceneInfo = calculateSceneTransition(
-      currentTime,
-      mediaItems,
-      style.sequenceTransitionDuration ?? style.sequenceCrossfadeDuration ?? 0.8,
-      style.sequenceTransitionType ?? 'crossfade'
-    );
-    if (!sceneInfo?.activeItem) return null;
-    const activeItem = sceneInfo.activeItem;
-    const pip = activeItem.pipOverlay;
-    if (!pip || !pip.enabled) return null;
-    const geom = calculatePipFrameGeometry(
-      targetDim.width,
-      targetDim.height,
-      pip,
-      sceneInfo.timeInScene,
-      activeItem.durationSec || 5
-    );
-    if (!geom.visible || geom.isDoubleExposure) return null;
-    return { activeItem, pip, geom };
-  }, [
-    mediaItems,
-    currentTime,
-    style.sequenceTransitionDuration,
-    style.sequenceCrossfadeDuration,
-    style.sequenceTransitionType,
-    targetDim.width,
-    targetDim.height,
-  ]);
 
   const patchClipPip = (clipId: string, patch: Partial<PipOverlayConfig>) => {
     if (!onUpdateMediaItems) return;
@@ -658,7 +690,11 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onWheel={handleWheel}
-        className={`w-full h-full object-contain max-h-[75vh] ${onStyleChange ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        className={`w-full h-full object-contain max-h-[75vh] ${
+          !onStyleChange || effectiveDragMode === 'pip'
+            ? 'cursor-default'
+            : 'cursor-grab active:cursor-grabbing'
+        }`}
       />
 
       {/* Magnetic Alignment Center Guides (preview-only, never exported to MP4) */}
@@ -675,8 +711,8 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         />
       )}
 
-      {/* Direct-Manipulation PiP / Split-Screen Stage Handles (NEVER baked into canvas pixels) */}
-      {onUpdateMediaItems && activePipState && !activePipState.geom.isSplit && (
+      {/* Direct-Manipulation PiP / Split-Screen Stage Handles (active ONLY in PiP mode so lyrics never collide) */}
+      {onUpdateMediaItems && effectiveDragMode === 'pip' && activePipState && !activePipState.geom.isSplit && (
         <div
           role="button"
           tabIndex={0}
@@ -734,8 +770,8 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         </div>
       )}
 
-      {/* Draggable Split-Screen Seam Divider (Left/Right or Top/Bottom Split) */}
-      {onUpdateMediaItems && activePipState && activePipState.geom.isSplit && activePipState.geom.dividerLine && (
+      {/* Draggable Split-Screen Seam Divider (active ONLY in PiP mode so lyrics never collide) */}
+      {onUpdateMediaItems && effectiveDragMode === 'pip' && activePipState && activePipState.geom.isSplit && activePipState.geom.dividerLine && (
         activePipState.pip.layout === 'split-lr' ? (
           <div
             role="slider"
@@ -793,13 +829,24 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
         )
       )}
 
-      {onStyleChange && (
+      {/* Only show inline overlay mode switcher when used standalone outside CanvasViewport */}
+      {onStyleChange && controlledDragMode === undefined && (
         <div className="absolute top-2.5 left-2.5 z-30 opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
           <div className="bg-black/75 backdrop-blur-sm p-0.5 rounded-lg border border-white/15 flex items-center gap-0.5 shadow-lg pointer-events-auto">
+            {hasActivePip && (
+              <button
+                type="button"
+                onClick={() => setDragMode('pip')}
+                title="Move or resize PiP (lyrics position locked)"
+                className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${effectiveDragMode === 'pip' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
+              >
+                {activePipState?.geom.isSplit ? 'Adjust Split' : 'Move PiP'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setDragMode('text')}
-              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${dragMode === 'text' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${effectiveDragMode === 'text' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
               disabled={style.showLyrics === false}
             >
               Move Text
@@ -807,15 +854,10 @@ export const LyricCanvasRenderer: React.FC<LyricCanvasRendererProps> = ({
             <button
               type="button"
               onClick={() => setDragMode('background')}
-              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${dragMode === 'background' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md cursor-pointer transition ${effectiveDragMode === 'background' ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]' : 'text-white/85 hover:bg-white/15'}`}
             >
               Pan Image
             </button>
-            {activePipState && (
-              <span className="px-2 py-1 text-[10px] font-medium text-emerald-300 border-l border-white/15 ml-0.5">
-                {activePipState.geom.isSplit ? 'Drag Seam' : 'Drag PiP'}
-              </span>
-            )}
           </div>
         </div>
       )}

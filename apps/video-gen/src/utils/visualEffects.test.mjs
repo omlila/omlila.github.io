@@ -182,3 +182,39 @@ test('computePipDirectDragUpdate supports free move with center snap, resize, an
   assert.equal(splitSnapped.patch.offsetXPercent, 0);
   assert.equal(splitSnapped.snappedCenterX, true);
 });
+
+test('calculatePipFrameGeometry computes explicit Fade In / Fade Out, edge feathering, and blend mode', () => {
+  const blended = {
+    enabled: true,
+    mediaUrl: 'b.jpg',
+    mediaType: 'image',
+    mediaName: 'B',
+    layout: 'pip-br',
+    scalePercent: 34,
+    opacity: 0.9,
+    animation: 'fade',
+    fadeInSec: 2.0,
+    fadeOutSec: 2.0,
+    edgeFeatherPx: 40,
+    blendMode: 'screen',
+    borderWidthPx: 0,
+  };
+
+  const atStart = calculatePipFrameGeometry(1920, 1080, blended, 0, 8);
+  assert.equal(atStart.alpha, 0);
+  assert.ok(atStart.featherPx > 60);
+  assert.equal(atStart.blendMode, 'screen');
+  assert.equal(atStart.shadowEnabled, false);
+
+  const atFadeInMid = calculatePipFrameGeometry(1920, 1080, blended, 1.0, 8);
+  assert.ok(atFadeInMid.alpha > 0.55 && atFadeInMid.alpha < 0.72);
+
+  const atMid = calculatePipFrameGeometry(1920, 1080, blended, 4.0, 8);
+  assert.equal(atMid.alpha, 0.9);
+
+  const atFadeOutMid = calculatePipFrameGeometry(1920, 1080, blended, 7.0, 8);
+  assert.ok(atFadeOutMid.alpha > 0.55 && atFadeOutMid.alpha < 0.72);
+
+  const atEnd = calculatePipFrameGeometry(1920, 1080, blended, 8.0, 8);
+  assert.equal(atEnd.alpha, 0);
+});

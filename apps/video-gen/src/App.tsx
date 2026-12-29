@@ -1299,6 +1299,7 @@ export default function App() {
                 aspectRatio={aspectRatio}
                 bgMediaUrl={bgMediaUrl}
                 mediaItems={mediaItems}
+                selectedClipId={selection.kind === 'clip' ? selection.clipId : null}
                 onUpdateMediaItems={setMediaItems}
                 onRecordHistory={recordHistory}
                 onStyleChange={(nextStyle) => {
@@ -1381,6 +1382,10 @@ export default function App() {
                 }}
                 onSplitAtPlayhead={handleSplitAtPlayhead}
                 onSeek={seek}
+                onPreviewFromTime={(sec) => {
+                  seek(sec);
+                  if (!isPlaying) handleTogglePlay();
+                }}
               />
             ) : (
               <>

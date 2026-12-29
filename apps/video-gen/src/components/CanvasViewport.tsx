@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AspectRatio, LyricLine, MediaSequenceItem, StyleConfig } from '../types';
 import { ASPECT_RATIOS } from '../types';
-import { LyricCanvasRenderer } from './LyricCanvasRenderer';
+import { LyricCanvasRenderer, type CanvasDragMode } from './LyricCanvasRenderer';
 import {
   Maximize,
   Minimize,
@@ -12,8 +12,12 @@ import {
   ShieldCheck,
   Sparkles,
   SunMoon,
+  PictureInPicture2,
+  Type,
+  Move,
 } from 'lucide-react';
 import { calculateFadeMultiplier, getEffectiveTimeWindow } from '../utils/studioTimeline';
+import { calculateSceneTransition } from '../utils/videoSequencerEngine';
 
 interface CanvasViewportProps {
   lyrics: LyricLine[];
@@ -22,6 +26,7 @@ interface CanvasViewportProps {
   aspectRatio: AspectRatio;
   bgMediaUrl?: string;
   mediaItems?: MediaSequenceItem[];
+  selectedClipId?: string | null;
   onUpdateMediaItems?: (items: MediaSequenceItem[]) => void;
   onRecordHistory?: () => void;
   onStyleChange?: (newStyle: StyleConfig) => void;
@@ -41,6 +46,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   aspectRatio,
   bgMediaUrl,
   mediaItems = [],
+  selectedClipId = null,
   onUpdateMediaItems,
   onRecordHistory,
   onStyleChange,
@@ -53,6 +59,38 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSafeZones, setShowSafeZones] = useState(false);
+  const [dragMode, setDragMode] = useState<CanvasDragMode>('text');
+
+  // Detect whether the currently playing clip has a draggable PiP / Split overlay
+  const activeScene =
+    mediaItems.length > 0
+      ? calculateSceneTransition(
+          currentTime,
+          mediaItems,
+          style.sequenceTransitionDuration ?? style.sequenceCrossfadeDuration ?? 0.8,
+          style.sequenceTransitionType ?? 'crossfade'
+        )
+      : null;
+  const activePip = activeScene?.activeItem?.pipOverlay?.enabled ? activeScene.activeItem.pipOverlay : null;
+  const hasDraggablePip = Boolean(activePip && activePip.layout !== 'double-exposure');
+  const isSplitPip = Boolean(activePip && (activePip.layout === 'split-lr' || activePip.layout === 'split-tb'));
+  // Only enable PiP canvas drag mode when the clip inspector sidebar is open for this clip
+  const isClipPipSidebarOpen = Boolean(
+    hasDraggablePip && selectedClipId && activeScene?.activeItem?.id === selectedClipId
+  );
+
+  const prevPipSidebarOpenRef = useRef(false);
+  useEffect(() => {
+    if (isClipPipSidebarOpen && !prevPipSidebarOpenRef.current) {
+      setDragMode('pip');
+    } else if (!isClipPipSidebarOpen && prevPipSidebarOpenRef.current) {
+      setDragMode((prev) => (prev === 'pip' ? 'text' : prev));
+    }
+    prevPipSidebarOpenRef.current = isClipPipSidebarOpen;
+  }, [isClipPipSidebarOpen]);
+
+  const effectiveDragMode: CanvasDragMode =
+    dragMode === 'pip' && !isClipPipSidebarOpen ? 'text' : dragMode;
 
   const ratioConfig = ASPECT_RATIOS[aspectRatio] || ASPECT_RATIOS['16:9'];
   const effectiveWin = getEffectiveTimeWindow(duration || 24, style.clipRange);
@@ -81,25 +119,70 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   return (
     <div className="flex flex-col w-full">
-      {/* Subtle Top Stage Info Strip */}
-      <div className="flex items-center justify-between gap-2 mb-2.5 px-1">
+      {/* Top Stage Bar: Format Label + Always-Visible Canvas Drag Mode Switcher + Safe Zones / Fullscreen */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-1">
         <div className="flex items-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
           <span className="font-medium text-[var(--md-sys-color-on-surface)]">{ratioConfig.label}</span>
-          <span className="opacity-50">•</span>
-          <span>{ratioConfig.description}</span>
-          {(style.showLyrics !== false || mediaItems.some((m) => m.pipOverlay?.enabled)) && (
-            <>
-              <span className="hidden sm:inline opacity-50">•</span>
-              <span className="hidden sm:inline text-[11px]">
-                {mediaItems.some((m) => m.pipOverlay?.enabled)
-                  ? 'Drag text or PiP directly on canvas'
-                  : 'Drag text on canvas to reposition'}
-              </span>
-            </>
-          )}
+          <span className="hidden md:inline opacity-50">•</span>
+          <span className="hidden md:inline">{ratioConfig.description}</span>
         </div>
 
+        {/* Always-Visible Canvas Interaction Mode Switcher (Zero hidden hover menus) */}
         <div className="flex items-center gap-1.5">
+          {onStyleChange && (
+            <div
+              role="group"
+              aria-label="Canvas drag mode"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]"
+            >
+              {isClipPipSidebarOpen && (
+                <button
+                  type="button"
+                  onClick={() => setDragMode('pip')}
+                  aria-pressed={effectiveDragMode === 'pip'}
+                  title="Drag or resize PiP on canvas (lyrics locked)"
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                    effectiveDragMode === 'pip'
+                      ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                      : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                  }`}
+                >
+                  <PictureInPicture2 className="w-3 h-3" aria-hidden="true" />
+                  <span>{isSplitPip ? 'Split Seam' : 'Move PiP'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDragMode('text')}
+                aria-pressed={effectiveDragMode === 'text'}
+                disabled={style.showLyrics === false}
+                title="Drag lyrics/captions anywhere on canvas"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                  effectiveDragMode === 'text'
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                }`}
+              >
+                <Type className="w-3 h-3" aria-hidden="true" />
+                <span>Move Text</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDragMode('background')}
+                aria-pressed={effectiveDragMode === 'background'}
+                title="Drag to pan and scroll to zoom main photo/video"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                  effectiveDragMode === 'background'
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+                }`}
+              >
+                <Move className="w-3 h-3" aria-hidden="true" />
+                <span>Pan Image</span>
+              </button>
+            </div>
+          )}
+
           {aspectRatio === '9:16' && (
             <button
               type="button"
@@ -152,6 +235,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               onUpdateMediaItems={onUpdateMediaItems}
               onRecordHistory={onRecordHistory}
               onStyleChange={onStyleChange}
+              dragMode={effectiveDragMode}
+              onDragModeChange={setDragMode}
               className="w-full h-full object-contain rounded-lg bg-black shadow-[var(--md-sys-elevation-3)]"
             />
 

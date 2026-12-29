@@ -22,6 +22,7 @@ import {
 import type {
   ColorLookPreset,
   MediaSequenceItem,
+  PipBlendMode,
   PipLayoutPreset,
   PipOverlayAnimation,
   PipOverlayConfig,
@@ -33,7 +34,7 @@ import type { StoryboardSelection } from './HorizontalStoryboard';
 import { VideoTrimModal } from './VideoTrimModal';
 import { DEFAULT_INTRO_CARD, DEFAULT_OUTRO_CARD, getMediaClipRanges } from '../utils/studioTimeline';
 import { autoContiguousSlice, calculateEffectivePlaybackRate } from '../utils/videoSequencerEngine';
-import { COLOR_LOOK_PRESETS, PIP_LAYOUT_PRESETS } from '../utils/visualEffects';
+import { COLOR_LOOK_PRESETS, PIP_LAYOUT_PRESETS, PIP_STYLE_PRESETS } from '../utils/visualEffects';
 import { saveMediaFile } from '../utils/mediaStore';
 
 interface ContextualInspectorProps {
@@ -47,6 +48,7 @@ interface ContextualInspectorProps {
   onUpdateMediaItems: (items: MediaSequenceItem[]) => void;
   onSplitAtPlayhead: () => void;
   onSeek: (sec: number) => void;
+  onPreviewFromTime?: (sec: number) => void;
 }
 
 const CARD_STYLES: { id: TitleCardStyle; label: string; desc: string }[] = [
@@ -99,6 +101,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
   onUpdateMediaItems,
   onSplitAtPlayhead,
   onSeek,
+  onPreviewFromTime,
 }) => {
   const [trimModalOpen, setTrimModalOpen] = useState(false);
 
@@ -721,138 +724,406 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
               })}
             </div>
 
-            {/* Deep Fine-Tuning for PiP Overlay */}
-            <details className="rounded-lg bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] overflow-hidden group/pip">
+            {/* Easy 1-Click Edge & Blend Style Presets */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                  Frame & Seamless Blend
+                </span>
+                {onPreviewFromTime && clipRange && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewFromTime(clipRange.startSec + (clip.pipOverlay?.startOffsetSec ?? 0))
+                    }
+                    className="inline-flex items-center gap-1 text-[var(--md-sys-color-primary)] hover:underline font-medium cursor-pointer"
+                    title="Play from the PiP start to preview Fade In & blending"
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                    <span>Preview Fade</span>
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {PIP_STYLE_PRESETS.map((sp) => {
+                  const isSoft = (clip.pipOverlay?.edgeFeatherPx ?? 0) >= 20;
+                  const isScreen = clip.pipOverlay?.blendMode === 'screen';
+                  const hasBorder = (clip.pipOverlay?.borderWidthPx ?? 4) > 0;
+                  const active =
+                    (sp.id === 'soft-blend' && isSoft && !isScreen) ||
+                    (sp.id === 'dreamy-glow' && isSoft && isScreen) ||
+                    (sp.id === 'clean-frame' && !isSoft && hasBorder && !isScreen) ||
+                    (sp.id === 'frameless' && !isSoft && !hasBorder && !isScreen);
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => {
+                        updatePip(sp.patch);
+                        // If playhead sits inside the fade-in ramp, gently move past it so the blend is visible immediately
+                        if (clipRange && sp.patch.fadeInSec && sp.patch.fadeInSec > 0) {
+                          const startOff = clip.pipOverlay?.startOffsetSec ?? 0;
+                          const localT = currentTime - clipRange.startSec;
+                          if (localT < startOff + sp.patch.fadeInSec) {
+                            const visibleT = Math.min(
+                              clipRange.endSec - 0.5,
+                              clipRange.startSec + startOff + Math.min(sp.patch.fadeInSec + 0.3, clip.durationSec * 0.45)
+                            );
+                            if (visibleT > clipRange.startSec) onSeek(Number(visibleT.toFixed(2)));
+                          }
+                        }
+                      }}
+                      aria-pressed={active}
+                      className={`px-2.5 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                        active
+                          ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                          : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] hover:border-[var(--md-sys-color-outline)]'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold leading-tight">{sp.label}</div>
+                      <div className="text-[9.5px] opacity-75 mt-0.5">{sp.shortDesc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Granular Border, Edge Feather, Blend Mode & Fade In/Out Controls */}
+            <details open className="rounded-lg bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] overflow-hidden group/pip">
               <summary className="px-3 py-2 flex items-center justify-between text-[11px] font-medium text-[var(--md-sys-color-on-surface)] cursor-pointer">
-                <span>Fine-Tune Overlay Size, Border & Timing</span>
+                <span>Border, Feather & Fade Controls</span>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--md-sys-color-on-surface-variant)] transition-transform group-open/pip:rotate-180" />
               </summary>
-              <div className="px-3 pb-3 pt-2 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/60 text-[11px]">
-                {!clip.pipOverlay.layout.startsWith('split-') && clip.pipOverlay.layout !== 'double-exposure' && (
+              <div className="px-3 pb-3 pt-2 space-y-3 border-t border-[var(--md-sys-color-outline-variant)]/60 text-[11px]">
+                {/* Seamless Blending: Edge Feather + Blend Mode + Opacity */}
+                <div className="space-y-2">
                   <div>
                     <div className="flex justify-between mb-0.5">
-                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Inset Size</span>
-                      <span className="font-mono tabular-nums">{clip.pipOverlay.scalePercent}%</span>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Edge Feather (Soft Blend)</span>
+                      <span className="font-mono tabular-nums text-[var(--md-sys-color-primary)]">
+                        {(clip.pipOverlay.edgeFeatherPx ?? 0) === 0 ? 'Hard edge' : `${clip.pipOverlay.edgeFeatherPx}px`}
+                      </span>
                     </div>
                     <input
                       type="range"
-                      min={15}
-                      max={60}
-                      step={1}
-                      value={clip.pipOverlay.scalePercent}
-                      onChange={(e) => updatePip({ scalePercent: Number(e.target.value) })}
+                      min={0}
+                      max={80}
+                      step={2}
+                      value={clip.pipOverlay.edgeFeatherPx ?? 0}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updatePip({
+                          edgeFeatherPx: val,
+                          ...(val > 0 && (clip.pipOverlay?.borderWidthPx ?? 0) > 0 ? { borderWidthPx: 0, shadowEnabled: false } : {}),
+                        });
+                      }}
                     />
                   </div>
-                )}
 
-                <div>
-                  <div className="flex justify-between mb-0.5">
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Opacity</span>
-                    <span className="font-mono tabular-nums">{Math.round((clip.pipOverlay.opacity ?? 1) * 100)}%</span>
+                  <div>
+                    <span className="block text-[10px] text-[var(--md-sys-color-on-surface-variant)] mb-1">Blend Mode</span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {([
+                        { id: 'normal', label: 'Normal' },
+                        { id: 'screen', label: 'Screen' },
+                        { id: 'lighten', label: 'Lighten' },
+                        { id: 'overlay', label: 'Overlay' },
+                      ] as { id: PipBlendMode; label: string }[]).map((bm) => {
+                        const activeBlend = (clip.pipOverlay?.blendMode || (clip.pipOverlay?.layout === 'double-exposure' ? 'screen' : 'normal')) === bm.id;
+                        return (
+                          <button
+                            key={bm.id}
+                            type="button"
+                            onClick={() => updatePip({ blendMode: bm.id })}
+                            className={`py-1 rounded text-[10px] border cursor-pointer ${
+                              activeBlend
+                                ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                                : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
+                            }`}
+                          >
+                            {bm.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min={0.15}
-                    max={1}
-                    step={0.05}
-                    value={clip.pipOverlay.opacity ?? 1}
-                    onChange={(e) => updatePip({ opacity: Number(e.target.value) })}
-                  />
                 </div>
 
-                <div>
-                  <span className="block text-[var(--md-sys-color-on-surface-variant)] mb-1">Entry Animation</span>
-                  <div className="grid grid-cols-4 gap-1">
-                    {(['pop', 'fade', 'slide', 'none'] as PipOverlayAnimation[]).map((anim) => (
+                {/* Smooth Fade In & Fade Out Durations */}
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-0.5">
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Fade In</span>
+                      <span className="font-mono tabular-nums text-[var(--md-sys-color-primary)]">
+                        {(clip.pipOverlay.fadeInSec ?? 0) === 0 ? 'Off' : `${(clip.pipOverlay.fadeInSec ?? 0).toFixed(1)}s`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.2}
+                      value={clip.pipOverlay.fadeInSec ?? 0}
+                      onChange={(e) => updatePip({ fadeInSec: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-0.5">
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Fade Out</span>
+                      <span className="font-mono tabular-nums text-[var(--md-sys-color-primary)]">
+                        {(clip.pipOverlay.fadeOutSec ?? 0) === 0 ? 'Off' : `${(clip.pipOverlay.fadeOutSec ?? 0).toFixed(1)}s`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.2}
+                      value={clip.pipOverlay.fadeOutSec ?? 0}
+                      onChange={(e) => updatePip({ fadeOutSec: Number(e.target.value) })}
+                    />
+                  </div>
+                </div>
+
+                {/* Proper Border Controls: Width, Radius, Color Swatches & Shadow Toggle */}
+                <div className="space-y-2 pt-2 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Border Width</span>
+                        <span className="font-mono tabular-nums">{clip.pipOverlay.borderWidthPx ?? 4}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={12}
+                        step={1}
+                        value={clip.pipOverlay.borderWidthPx ?? 4}
+                        onChange={(e) => updatePip({ borderWidthPx: Number(e.target.value) })}
+                      />
+                    </div>
+                    {!clip.pipOverlay.layout.startsWith('split-') &&
+                      clip.pipOverlay.layout !== 'double-exposure' &&
+                      clip.pipOverlay.layout !== 'circle-br' && (
+                        <div>
+                          <div className="flex justify-between text-[10px] mb-0.5">
+                            <span className="text-[var(--md-sys-color-on-surface-variant)]">Corners</span>
+                            <span className="font-mono tabular-nums">{clip.pipOverlay.borderRadiusPx ?? 20}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={60}
+                            step={2}
+                            value={clip.pipOverlay.borderRadiusPx ?? 20}
+                            onChange={(e) => updatePip({ borderRadiusPx: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                  </div>
+
+                  {/* Border Color Swatches + Shadow Toggle */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-[var(--md-sys-color-on-surface-variant)]">Border:</span>
+                      {[
+                        { color: '#ffffff', label: 'White' },
+                        { color: 'rgba(255, 255, 255, 0.45)', label: 'Soft Glass' },
+                        { color: '#fbbf24', label: 'Cinema Gold' },
+                        { color: '#34d399', label: 'Emerald' },
+                        { color: '#09090b', label: 'Dark Frame' },
+                      ].map((sw) => {
+                        const selected = (clip.pipOverlay?.borderColor || '#ffffff') === sw.color;
+                        return (
+                          <button
+                            key={sw.label}
+                            type="button"
+                            title={sw.label}
+                            aria-label={`Border color ${sw.label}`}
+                            onClick={() =>
+                              updatePip({
+                                borderColor: sw.color,
+                                borderWidthPx: (clip.pipOverlay?.borderWidthPx ?? 0) === 0 ? 3 : clip.pipOverlay?.borderWidthPx,
+                              })
+                            }
+                            style={{ backgroundColor: sw.color }}
+                            className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
+                              selected ? 'ring-2 ring-[var(--md-sys-color-primary)] scale-110 border-black' : 'border-white/30 hover:scale-110'
+                            }`}
+                          />
+                        );
+                      })}
+                      <input
+                        type="color"
+                        aria-label="Custom border color"
+                        title="Custom border color"
+                        value={
+                          clip.pipOverlay.borderColor?.startsWith('#')
+                            ? clip.pipOverlay.borderColor
+                            : '#ffffff'
+                        }
+                        onChange={(e) =>
+                          updatePip({
+                            borderColor: e.target.value,
+                            borderWidthPx: (clip.pipOverlay?.borderWidthPx ?? 0) === 0 ? 3 : clip.pipOverlay?.borderWidthPx,
+                          })
+                        }
+                        className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
+                      />
+                    </div>
+
+                    {!clip.pipOverlay.layout.startsWith('split-') && clip.pipOverlay.layout !== 'double-exposure' && (
                       <button
-                        key={anim}
                         type="button"
-                        onClick={() => updatePip({ animation: anim })}
-                        className={`py-1 rounded text-[10px] capitalize border cursor-pointer ${
-                          clip.pipOverlay?.animation === anim
-                            ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)]'
-                            : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)]'
+                        onClick={() =>
+                          updatePip({
+                            shadowEnabled: !(clip.pipOverlay?.shadowEnabled ?? ((clip.pipOverlay?.edgeFeatherPx ?? 0) === 0)),
+                          })
+                        }
+                        aria-pressed={clip.pipOverlay.shadowEnabled ?? ((clip.pipOverlay.edgeFeatherPx ?? 0) === 0)}
+                        className={`px-2 py-0.5 rounded text-[10px] border cursor-pointer ${
+                          (clip.pipOverlay.shadowEnabled ?? ((clip.pipOverlay.edgeFeatherPx ?? 0) === 0))
+                            ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)]'
+                            : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
                         }`}
                       >
-                        {anim}
+                        Shadow
                       </button>
-                    ))}
+                    )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <div className="flex justify-between text-[10px]">
-                      <span>Start In Clip</span>
-                      <span className="font-mono">{(clip.pipOverlay.startOffsetSec ?? 0).toFixed(1)}s</span>
+                {/* Size, Opacity, Entry Motion & Timing */}
+                <div className="space-y-2 pt-2 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Opacity</span>
+                        <span className="font-mono tabular-nums">{Math.round((clip.pipOverlay.opacity ?? 1) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={1}
+                        step={0.05}
+                        value={clip.pipOverlay.opacity ?? 1}
+                        onChange={(e) => updatePip({ opacity: Number(e.target.value) })}
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(0.5, clip.durationSec - 0.5)}
-                      step={0.5}
-                      value={clip.pipOverlay.startOffsetSec ?? 0}
-                      onChange={(e) => updatePip({ startOffsetSec: Number(e.target.value) })}
-                    />
+                    {!clip.pipOverlay.layout.startsWith('split-') && clip.pipOverlay.layout !== 'double-exposure' ? (
+                      <div>
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-[var(--md-sys-color-on-surface-variant)]">Inset Size</span>
+                          <span className="font-mono tabular-nums">{clip.pipOverlay.scalePercent}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={15}
+                          max={60}
+                          step={1}
+                          value={clip.pipOverlay.scalePercent}
+                          onChange={(e) => updatePip({ scalePercent: Number(e.target.value) })}
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-[var(--md-sys-color-on-surface-variant)]">Start In Clip</span>
+                          <span className="font-mono tabular-nums">{(clip.pipOverlay.startOffsetSec ?? 0).toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(0.5, clip.durationSec - 0.5)}
+                          step={0.5}
+                          value={clip.pipOverlay.startOffsetSec ?? 0}
+                          onChange={(e) => updatePip({ startOffsetSec: Number(e.target.value) })}
+                        />
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <div className="flex justify-between text-[10px]">
-                      <span>Border</span>
-                      <span className="font-mono">{clip.pipOverlay.borderWidthPx ?? 4}px</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={12}
-                      step={1}
-                      value={clip.pipOverlay.borderWidthPx ?? 4}
-                      onChange={(e) => updatePip({ borderWidthPx: Number(e.target.value) })}
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <div className="flex justify-between text-[10px]">
-                      <span>Position X</span>
-                      <span className="font-mono">{clip.pipOverlay.offsetXPercent ?? 0}%</span>
+                  {!clip.pipOverlay.layout.startsWith('split-') && clip.pipOverlay.layout !== 'double-exposure' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-[var(--md-sys-color-on-surface-variant)]">Start In Clip</span>
+                          <span className="font-mono tabular-nums">{(clip.pipOverlay.startOffsetSec ?? 0).toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(0.5, clip.durationSec - 0.5)}
+                          step={0.5}
+                          value={clip.pipOverlay.startOffsetSec ?? 0}
+                          onChange={(e) => updatePip({ startOffsetSec: Number(e.target.value) })}
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-[var(--md-sys-color-on-surface-variant)] mb-1">Entry Motion</span>
+                        <div className="grid grid-cols-4 gap-0.5">
+                          {(['pop', 'fade', 'slide', 'none'] as PipOverlayAnimation[]).map((anim) => (
+                            <button
+                              key={anim}
+                              type="button"
+                              onClick={() => updatePip({ animation: anim })}
+                              className={`py-0.5 rounded text-[9px] capitalize border cursor-pointer ${
+                                clip.pipOverlay?.animation === anim
+                                  ? 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)]'
+                                  : 'bg-[var(--md-sys-color-surface-container-high)] border-[var(--md-sys-color-outline-variant)]'
+                              }`}
+                            >
+                              {anim}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={-90}
-                      max={90}
-                      step={1}
-                      value={clip.pipOverlay.offsetXPercent ?? 0}
-                      onChange={(e) => updatePip({ offsetXPercent: Number(e.target.value) })}
-                    />
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[10px]">
-                      <span>Position Y</span>
-                      <span className="font-mono">{clip.pipOverlay.offsetYPercent ?? 0}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-90}
-                      max={90}
-                      step={1}
-                      value={clip.pipOverlay.offsetYPercent ?? 0}
-                      onChange={(e) => updatePip({ offsetYPercent: Number(e.target.value) })}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
-                  <span>Tip: Drag or resize PiP directly on the canvas preview</span>
-                  {((clip.pipOverlay.offsetXPercent ?? 0) !== 0 || (clip.pipOverlay.offsetYPercent ?? 0) !== 0) && (
-                    <button
-                      type="button"
-                      onClick={() => updatePip({ offsetXPercent: 0, offsetYPercent: 0 })}
-                      className="text-[var(--md-sys-color-primary)] hover:underline cursor-pointer shrink-0 ml-2 font-medium"
-                    >
-                      Reset Position
-                    </button>
                   )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="flex justify-between text-[10px]">
+                        <span>Position X</span>
+                        <span className="font-mono">{clip.pipOverlay.offsetXPercent ?? 0}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        step={1}
+                        value={clip.pipOverlay.offsetXPercent ?? 0}
+                        onChange={(e) => updatePip({ offsetXPercent: Number(e.target.value) })}
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px]">
+                        <span>Position Y</span>
+                        <span className="font-mono">{clip.pipOverlay.offsetYPercent ?? 0}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        step={1}
+                        value={clip.pipOverlay.offsetYPercent ?? 0}
+                        onChange={(e) => updatePip({ offsetYPercent: Number(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
+                    <span>Drag or resize PiP directly on canvas</span>
+                    {((clip.pipOverlay.offsetXPercent ?? 0) !== 0 || (clip.pipOverlay.offsetYPercent ?? 0) !== 0) && (
+                      <button
+                        type="button"
+                        onClick={() => updatePip({ offsetXPercent: 0, offsetYPercent: 0 })}
+                        className="text-[var(--md-sys-color-primary)] hover:underline cursor-pointer shrink-0 ml-2 font-medium"
+                      >
+                        Reset Position
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </details>

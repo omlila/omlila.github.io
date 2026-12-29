@@ -4,6 +4,7 @@ import type {
   ColorLookPreset,
   LyricLine,
   MediaSequenceItem,
+  PipBlendMode,
   PipLayoutPreset,
   PipOverlayAnimation,
   PipOverlayConfig,
@@ -124,6 +125,7 @@ const VALID_TRANSITIONS: SceneTransitionType[] = [
 const VALID_COLOR_LOOKS: ColorLookPreset[] = COLOR_LOOK_PRESETS.map((c) => c.id);
 const VALID_PIP_LAYOUTS: PipLayoutPreset[] = PIP_LAYOUT_PRESETS.map((p) => p.id);
 const VALID_PIP_ANIMS: PipOverlayAnimation[] = ['fade', 'pop', 'slide', 'none'];
+const VALID_PIP_BLENDS: PipBlendMode[] = ['normal', 'screen', 'lighten', 'overlay'];
 const VALID_CARD_STYLES: TitleCardStyle[] = ['minimal-fade', 'cinema-gold', 'reels-bold', 'subscribe-cta'];
 const VALID_QUALITIES: ResolutionQuality[] = ['720p', '1080p', '1440p', '2160p'];
 
@@ -349,7 +351,13 @@ export const STUDIO_WEBMCP_TOOLS: WebMcpToolDefinition[] = [
         opacity: { type: 'number', description: 'Opacity (0.15-1.0).' },
         animation: { type: 'string', enum: VALID_PIP_ANIMS },
         borderWidthPx: { type: 'number', description: 'Frame border width (0-12).' },
+        borderRadiusPx: { type: 'number', description: 'Corner radius (0-60).' },
         borderColor: { type: 'string' },
+        shadowEnabled: { type: 'boolean', description: 'Toggle soft drop shadow behind inset.' },
+        edgeFeatherPx: { type: 'number', description: 'Soft feathered edge / split-seam blend width (0-80px).' },
+        blendMode: { type: 'string', enum: VALID_PIP_BLENDS, description: 'Blend mode: normal, screen, lighten, or overlay.' },
+        fadeInSec: { type: 'number', description: 'Smooth fade-in duration in seconds (0-4).' },
+        fadeOutSec: { type: 'number', description: 'Smooth fade-out duration in seconds (0-4).' },
         offsetXPercent: { type: 'number', description: 'Horizontal position offset (-95 to 95).' },
         offsetYPercent: { type: 'number', description: 'Vertical position offset (-95 to 95).' },
         startOffsetSec: { type: 'number', description: 'Delay inside clip before overlay appears.' },
@@ -862,9 +870,22 @@ export function createStudioWebMcpDispatcher(host: StudioWebMcpHost) {
               layout === 'double-exposure' ? 0.55 : 1.0
             ),
             animation,
-            borderRadiusPx: clampNum(targetClip.pipOverlay?.borderRadiusPx, 0, 60, 20),
+            borderRadiusPx: clampNum(args.borderRadiusPx ?? targetClip.pipOverlay?.borderRadiusPx, 0, 60, 20),
             borderWidthPx: clampNum(args.borderWidthPx ?? targetClip.pipOverlay?.borderWidthPx, 0, 12, 4),
             borderColor: typeof args.borderColor === 'string' ? args.borderColor : targetClip.pipOverlay?.borderColor || '#ffffff',
+            shadowEnabled:
+              typeof args.shadowEnabled === 'boolean' ? args.shadowEnabled : targetClip.pipOverlay?.shadowEnabled,
+            edgeFeatherPx:
+              args.edgeFeatherPx !== undefined
+                ? clampNum(args.edgeFeatherPx, 0, 80, 0)
+                : targetClip.pipOverlay?.edgeFeatherPx,
+            blendMode: VALID_PIP_BLENDS.includes(args.blendMode)
+              ? args.blendMode
+              : targetClip.pipOverlay?.blendMode,
+            fadeInSec:
+              args.fadeInSec !== undefined ? clampNum(args.fadeInSec, 0, 4, 0) : targetClip.pipOverlay?.fadeInSec,
+            fadeOutSec:
+              args.fadeOutSec !== undefined ? clampNum(args.fadeOutSec, 0, 4, 0) : targetClip.pipOverlay?.fadeOutSec,
             offsetXPercent: clampNum(args.offsetXPercent ?? targetClip.pipOverlay?.offsetXPercent, -95, 95, 0),
             offsetYPercent: clampNum(args.offsetYPercent ?? targetClip.pipOverlay?.offsetYPercent, -95, 95, 0),
             startOffsetSec:

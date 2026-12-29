@@ -184,6 +184,7 @@ export type PipLayoutPreset =
   | 'double-exposure';
 
 export type PipOverlayAnimation = 'fade' | 'pop' | 'slide' | 'none';
+export type PipBlendMode = 'normal' | 'screen' | 'lighten' | 'overlay';
 
 export interface PipOverlayConfig {
   enabled: boolean;
@@ -193,13 +194,18 @@ export interface PipOverlayConfig {
   sourceClipId?: string;
   layout: PipLayoutPreset;
   scalePercent: number; // 15 to 60 (% of canvas width for corner/circle PiP)
-  offsetXPercent?: number; // -40 to 40 fine horizontal nudge
-  offsetYPercent?: number; // -40 to 40 fine vertical nudge
-  borderRadiusPx?: number; // baseline at 1080 width
-  borderWidthPx?: number; // baseline at 1080 width
+  offsetXPercent?: number; // -95 to 95 horizontal offset (or split seam ratio offset)
+  offsetYPercent?: number; // -95 to 95 vertical offset (or split seam ratio offset)
+  borderRadiusPx?: number; // 0 to 60 baseline at 1080 width
+  borderWidthPx?: number; // 0 to 12 baseline at 1080 width
   borderColor?: string;
+  shadowEnabled?: boolean; // drop shadow behind inset frame
+  edgeFeatherPx?: number; // 0 to 80 soft feathered edge/seam dissolve for seamless blending
+  blendMode?: PipBlendMode; // Canvas composite blend mode ('normal' | 'screen' | 'lighten' | 'overlay')
   opacity: number; // 0.15 to 1.0
   animation: PipOverlayAnimation;
+  fadeInSec?: number; // explicit smooth fade-in duration (0 to 4.0s)
+  fadeOutSec?: number; // explicit smooth fade-out duration (0 to 4.0s)
   startOffsetSec?: number; // delay within clip (default 0)
   endOffsetSec?: number; // optional end within clip (default clip duration)
   trimStartSec?: number; // video in-point offset for PiP video
